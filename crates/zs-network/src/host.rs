@@ -714,15 +714,22 @@ impl GameServerHost {
                         let mut xp_outcome = None;
                         if hit_outcome.killed {
                             self.metrics.combat_kills_total.inc();
-                            let cfg = self.config.read().await;
+                            let (server_id, diff_mult, global_mult) = {
+                                let cfg = self.config.read().await;
+                                (
+                                    cfg.server_id.clone(),
+                                    cfg.gameplay.difficulty.xp_multiplier(),
+                                    cfg.gameplay.global_xp_multiplier,
+                                )
+                            };
                             let (granted, mult, anti_farm) =
                                 self.progression.calculate_kill_reward(
                                     account_id,
                                     hit_outcome.archetype_xp,
                                     hit_outcome.headshot,
                                     hit_outcome.mutation_xp_mult,
-                                    cfg.gameplay.difficulty.xp_multiplier(),
-                                    cfg.gameplay.global_xp_multiplier,
+                                    diff_mult,
+                                    global_mult,
                                 );
                             if let Ok(mut stats) = self.store.get_progression(account_id).await {
                                 let outcome = self.progression.apply_xp(
@@ -744,7 +751,7 @@ impl GameServerHost {
                                     .record_xp_and_stats(
                                         hit_outcome.event_id,
                                         account_id,
-                                        &cfg.server_id,
+                                        &server_id,
                                         XpSource::ZombieKill,
                                         granted as i64,
                                         outcome.new_level,
@@ -993,19 +1000,26 @@ impl GameServerHost {
                     }
 
                     if let Some((wave, event_xp, survivors)) = events.wave_completed {
-                        let cfg = self.config.read().await;
+                        let (server_id, intermission_secs, diff_mult, global_mult) = {
+                            let cfg = self.config.read().await;
+                            (
+                                cfg.server_id.clone(),
+                                cfg.gameplay.intermission_secs,
+                                cfg.gameplay.difficulty.xp_multiplier(),
+                                cfg.gameplay.global_xp_multiplier,
+                            )
+                        };
                         let _ = self.broadcast_tx.send(ServerMessage::Announcement {
                             actor: "SYSTEM".into(),
                             message: format!(
-                                "Wave #{wave} cleared! Next wave in {}s.",
-                                cfg.gameplay.intermission_secs
+                                "Wave #{wave} cleared! Next wave in {intermission_secs}s."
                             ),
                         });
                         let (granted, mult) = self.progression.calculate_wave_reward(
                             wave,
                             event_xp,
-                            cfg.gameplay.difficulty.xp_multiplier(),
-                            cfg.gameplay.global_xp_multiplier,
+                            diff_mult,
+                            global_mult,
                         );
                         for pid in survivors {
                             if let Ok(mut stats) = self.store.get_progression(pid).await {
@@ -1014,7 +1028,7 @@ impl GameServerHost {
                                 if let Err(e) = self.store.record_xp_and_stats(
                                     Uuid::now_v7(),
                                     pid,
-                                    &cfg.server_id,
+                                    &server_id,
                                     XpSource::WaveCompletion,
                                     granted as i64,
                                     out.new_level,

@@ -44,6 +44,16 @@ impl SqliteStore {
             .execute(&pool)
             .await
             .map_err(|e| CoreError::Persistence(format!("pragma failed: {e}")))?;
+        sqlx::query("PRAGMA busy_timeout = 5000;")
+            .execute(&pool)
+            .await
+            .map_err(|e| CoreError::Persistence(format!("pragma busy_timeout failed: {e}")))?;
+        if !url.contains(":memory:") {
+            sqlx::query("PRAGMA journal_mode = WAL;")
+                .execute(&pool)
+                .await
+                .map_err(|e| CoreError::Persistence(format!("pragma journal_mode failed: {e}")))?;
+        }
 
         let store = Self { pool };
         store.migrate().await?;
