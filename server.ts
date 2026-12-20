@@ -244,7 +244,8 @@ async function bootstrap() {
   // Proxy /ws upgrades transparently to Rust Axum WebSocket gateway
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
-    if (req.url === '/ws') {
+    const reqPath = (req.url ?? '').split('?')[0];
+    if (reqPath === '/ws') {
       wss.handleUpgrade(req, socket, head, (clientWs) => {
         const upstreamWs = new WebSocket(`${RUST_WS_ORIGIN}/ws`);
         const pendingMessages: string[] = [];

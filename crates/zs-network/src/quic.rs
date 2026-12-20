@@ -73,20 +73,20 @@ async fn handle_quic_connection(conn: quinn::Connection, host: Arc<GameServerHos
     };
 
     let (tx, mut rx) = mpsc::channel::<ServerMessage>(64);
-    let account_id = match first_msg {
+    let (account_id, conn_id) = match first_msg {
         ClientMessage::Authenticate {
             token,
             client_version,
         } => match host
-            .authenticate_connection(&token, client_version, tx.clone())
+            .authenticate_connection_session(&token, client_version, tx.clone())
             .await
         {
-            Ok((id, reply)) => {
+            Ok((id, cid, reply)) => {
                 if write_framed_msg(&mut send, &reply).await.is_err() {
-                    host.disconnect_player(id).await;
+                    host.disconnect_connection(id, cid).await;
                     return;
                 }
-                id
+                (id, cid)
             }
             Err(e) => {
                 let _ = write_framed_msg(
@@ -123,16 +123,28 @@ async fn handle_quic_connection(conn: quinn::Connection, host: Arc<GameServerHos
                         break;
                     }
                 }
-                Ok(bmsg) = bcast_rx.recv() => {
-                    // Send high-frequency world snapshots as QUIC unreliable datagrams when possible
-                    if let ServerMessage::WorldSnapshot(_) = &bmsg {
-                        if let Ok(bytes) = serde_json::to_vec(&bmsg) {
-                            let _ = conn_dgram.send_datagram(bytes.into());
-                            continue;
+                res = bcast_rx.recv() => {
+                    match res {
+                        Ok(bmsg) => {
+                            // Use QUIC datagrams only when the serialized snapshot fits the path MTU.
+                            if let ServerMessage::WorldSnapshot(_) = &bmsg {
+                                if let Ok(bytes) = serde_json::to_vec(&bmsg) {
+                                    let max_dgram = conn_dgram.max_datagram_size().unwrap_or(1150);
+                                    if bytes.len() <= max_dgram
+                                        && conn_dgram.send_datagram(bytes.into()).is_ok()
+                                    {
+                                        continue;
+                                    }
+                                }
+                            }
+                            if write_framed_msg(&mut send, &bmsg).await.is_err() {
+                                break;
+                            }
                         }
-                    }
-                    if write_framed_msg(&mut send, &bmsg).await.is_err() {
-                        break;
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::debug!(skipped, "QUIC broadcast lagged; resuming stream");
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
                 else => break,
@@ -148,7 +160,7 @@ async fn handle_quic_connection(conn: quinn::Connection, host: Arc<GameServerHos
         }
     }
 
-    host.disconnect_player(account_id).await;
+    host.disconnect_connection(account_id, conn_id).await;
     writer.abort();
 }
 

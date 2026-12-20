@@ -63,6 +63,21 @@ fn core_err_to_response(err: CoreError) -> Response {
         .into_response()
 }
 
+fn extract_client_key(headers: &HeaderMap) -> String {
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+            return first.chars().take(64).collect();
+        }
+    }
+    if let Some(real_ip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+        let trimmed = real_ip.trim();
+        if !trimmed.is_empty() {
+            return trimmed.chars().take(64).collect();
+        }
+    }
+    "direct".to_string()
+}
+
 fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
     let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     raw.strip_prefix("Bearer ")
@@ -206,9 +221,11 @@ async fn bootstrap_status_handler(State(host): State<Arc<GameServerHost>>) -> Re
 
 async fn bootstrap_overseer_handler(
     State(host): State<Arc<GameServerHost>>,
+    headers: HeaderMap,
     Json(body): Json<AuthPayload>,
 ) -> Response {
-    if let Err(e) = host.check_rate_limit("auth_bootstrap", 1.0) {
+    let client_key = format!("auth_bootstrap:{}", extract_client_key(&headers));
+    if let Err(e) = host.check_rate_limit(&client_key, 1.0) {
         return core_err_to_response(e);
     }
     if body.password.len() < 8 {
@@ -229,9 +246,11 @@ async fn bootstrap_overseer_handler(
 
 async fn register_handler(
     State(host): State<Arc<GameServerHost>>,
+    headers: HeaderMap,
     Json(body): Json<AuthPayload>,
 ) -> Response {
-    if let Err(e) = host.check_rate_limit("auth_register", 1.0) {
+    let client_key = format!("auth_register:{}", extract_client_key(&headers));
+    if let Err(e) = host.check_rate_limit(&client_key, 1.0) {
         return core_err_to_response(e);
     }
     match host.register_account(&body.username, &body.password).await {
@@ -244,9 +263,11 @@ async fn register_handler(
 
 async fn login_handler(
     State(host): State<Arc<GameServerHost>>,
+    headers: HeaderMap,
     Json(body): Json<AuthPayload>,
 ) -> Response {
-    if let Err(e) = host.check_rate_limit("auth_login", 1.0) {
+    let client_key = format!("auth_login:{}", extract_client_key(&headers));
+    if let Err(e) = host.check_rate_limit(&client_key, 1.0) {
         return core_err_to_response(e);
     }
     match host.login_account(&body.username, &body.password).await {
@@ -475,22 +496,22 @@ async fn handle_ws_connection(socket: WebSocket, host: Arc<GameServerHost>) {
     let mut bcast_rx = host.broadcast_tx.subscribe();
 
     // Wait for initial Authenticate message
-    let account_id = match ws_receiver.next().await {
+    let (account_id, conn_id) = match ws_receiver.next().await {
         Some(Ok(Message::Text(txt))) => match serde_json::from_str::<ClientMessage>(&txt) {
             Ok(ClientMessage::Authenticate {
                 token,
                 client_version,
             }) => match host
-                .authenticate_connection(&token, client_version, tx.clone())
+                .authenticate_connection_session(&token, client_version, tx.clone())
                 .await
             {
-                Ok((id, reply)) => {
+                Ok((id, cid, reply)) => {
                     let json = serde_json::to_string(&reply).unwrap_or_default();
                     if ws_sender.send(Message::Text(json.into())).await.is_err() {
-                        host.disconnect_player(id).await;
+                        host.disconnect_connection(id, cid).await;
                         return;
                     }
-                    id
+                    (id, cid)
                 }
                 Err(e) => {
                     let err = serde_json::to_string(&ServerMessage::Error {
@@ -523,10 +544,18 @@ async fn handle_ws_connection(socket: WebSocket, host: Arc<GameServerHost>) {
                         break;
                     }
                 }
-                Ok(bmsg) = bcast_rx.recv() => {
-                    let json = serde_json::to_string(&bmsg).unwrap_or_default();
-                    if ws_sender.send(Message::Text(json.into())).await.is_err() {
-                        break;
+                res = bcast_rx.recv() => {
+                    match res {
+                        Ok(bmsg) => {
+                            let json = serde_json::to_string(&bmsg).unwrap_or_default();
+                            if ws_sender.send(Message::Text(json.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::debug!(skipped, "WS broadcast lagged; resuming stream");
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
                 else => break,
@@ -550,6 +579,6 @@ async fn handle_ws_connection(socket: WebSocket, host: Arc<GameServerHost>) {
         }
     }
 
-    host.disconnect_player(account_id).await;
+    host.disconnect_connection(account_id, conn_id).await;
     writer_task.abort();
 }

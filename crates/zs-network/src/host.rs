@@ -78,6 +78,7 @@ impl ServerMetrics {
 
 #[derive(Clone)]
 pub struct ConnectedSession {
+    pub conn_id: Uuid,
     pub account_id: AccountId,
     pub username: String,
     pub primary_tag: Option<String>,
@@ -91,6 +92,7 @@ struct GraceRecoveryEntry {
     disconnected_at: Instant,
     position: Vec3,
     hp: f32,
+    alive: bool,
 }
 
 /// Rank granted by the one-time web bootstrap claim.
@@ -143,11 +145,12 @@ impl GameServerHost {
         let mut commands = CommandEngine::new();
         register_builtin_commands(&mut commands);
 
-        let world = ZombieWorld::new(
+        let mut world = ZombieWorld::new(
             config.gameplay.difficulty,
             config.gameplay.intermission_secs,
             config.gameplay.enable_hive_mind_adaptation,
         );
+        world.empty_lobby_grace_secs = config.reconnect_grace_secs as f32;
 
         let rate_limiter = TokenBucket::new(
             config.network.rate_limit_per_sec,
@@ -457,6 +460,18 @@ impl GameServerHost {
         client_version: u16,
         tx: mpsc::Sender<ServerMessage>,
     ) -> CoreResult<(AccountId, ServerMessage)> {
+        let (account_id, _conn_id, msg) = self
+            .authenticate_connection_session(token, client_version, tx)
+            .await?;
+        Ok((account_id, msg))
+    }
+
+    pub async fn authenticate_connection_session(
+        &self,
+        token: &str,
+        client_version: u16,
+        tx: mpsc::Sender<ServerMessage>,
+    ) -> CoreResult<(AccountId, Uuid, ServerMessage)> {
         if client_version != PROTOCOL_VERSION {
             return Err(CoreError::Validation(format!(
                 "protocol mismatch: server={PROTOCOL_VERSION}, client={client_version}"
@@ -511,6 +526,7 @@ impl GameServerHost {
 
         {
             let mut world = self.world.write().await;
+            world.empty_lobby_grace_secs = grace_secs as f32;
             world.upsert_player(
                 claims.account_id,
                 card.username.clone(),
@@ -519,16 +535,23 @@ impl GameServerHost {
             if let Some(entry) = recovered {
                 if let Some(p) = world.players.get_mut(&claims.account_id) {
                     p.position = entry.position;
-                    p.hp = p.max_hp.min(entry.hp.max(25.0));
+                    p.alive = entry.alive;
+                    p.hp = if entry.alive {
+                        p.max_hp.min(entry.hp.max(25.0))
+                    } else {
+                        0.0
+                    };
                 }
             }
         }
 
-        {
+        let conn_id = Uuid::now_v7();
+        let replaced = {
             let mut sessions = self.sessions.write().await;
-            sessions.insert(
+            let prev = sessions.insert(
                 claims.account_id,
                 ConnectedSession {
+                    conn_id,
                     account_id: claims.account_id,
                     username: card.username.clone(),
                     primary_tag,
@@ -538,10 +561,17 @@ impl GameServerHost {
                 },
             );
             self.metrics.active_players.set(sessions.len() as i64);
+            prev
+        };
+        if let Some(prev) = replaced {
+            let _ = prev.tx.try_send(ServerMessage::Kicked {
+                reason: "replaced by a newer session for this account".into(),
+            });
         }
 
         Ok((
             claims.account_id,
+            conn_id,
             ServerMessage::Authenticated {
                 card,
                 server_id,
@@ -551,26 +581,49 @@ impl GameServerHost {
         ))
     }
 
+    /// Disconnects a specific socket connection; stale sockets closing after a reconnect are ignored.
+    pub async fn disconnect_connection(&self, account_id: AccountId, conn_id: Uuid) {
+        self.disconnect_inner(account_id, Some(conn_id)).await;
+    }
+
     pub async fn disconnect_player(&self, account_id: AccountId) {
-        let session = self.sessions.write().await.remove(&account_id);
+        self.disconnect_inner(account_id, None).await;
+    }
+
+    async fn disconnect_inner(&self, account_id: AccountId, expected_conn: Option<Uuid>) {
+        let session = {
+            let mut sessions = self.sessions.write().await;
+            if let Some(cid) = expected_conn {
+                if sessions.get(&account_id).map(|s| s.conn_id) != Some(cid) {
+                    return;
+                }
+            }
+            let removed = sessions.remove(&account_id);
+            self.metrics.active_players.set(sessions.len() as i64);
+            removed
+        };
         let playtime = session
             .map(|s| s.connected_at.elapsed().as_secs())
             .unwrap_or(0);
 
         let pos_hp = {
             let mut world = self.world.write().await;
-            let info = world.players.get(&account_id).map(|p| (p.position, p.hp));
+            let info = world
+                .players
+                .get(&account_id)
+                .map(|p| (p.position, p.hp, p.alive));
             world.remove_player(account_id);
             info
         };
 
-        if let Some((position, hp)) = pos_hp {
+        if let Some((position, hp, alive)) = pos_hp {
             self.grace_cache.lock().expect("grace cache").insert(
                 account_id,
                 GraceRecoveryEntry {
                     disconnected_at: Instant::now(),
                     position,
                     hp,
+                    alive,
                 },
             );
         }
@@ -582,7 +635,7 @@ impl GameServerHost {
                 ..Default::default()
             };
             if let Ok(stats) = self.store.get_progression(account_id).await {
-                let _ = self
+                if let Err(e) = self
                     .store
                     .record_xp_and_stats(
                         Uuid::now_v7(),
@@ -595,12 +648,12 @@ impl GameServerHost {
                         1.0,
                         &delta,
                     )
-                    .await;
+                    .await
+                {
+                    tracing::warn!(%account_id, "failed to record playtime stats: {e}");
+                }
             }
         }
-
-        let len = self.sessions.read().await.len();
-        self.metrics.active_players.set(len as i64);
     }
 
     pub async fn handle_client_message(
@@ -686,7 +739,7 @@ impl GameServerHost {
                                     damage_dealt: hit_outcome.damage_dealt.round() as u64,
                                     ..Default::default()
                                 };
-                                let _ = self
+                                if let Err(e) = self
                                     .store
                                     .record_xp_and_stats(
                                         hit_outcome.event_id,
@@ -699,7 +752,10 @@ impl GameServerHost {
                                         anti_farm,
                                         &stats_delta,
                                     )
-                                    .await;
+                                    .await
+                                {
+                                    tracing::warn!(%account_id, "failed to record kill XP: {e}");
+                                }
                                 xp_outcome = Some(outcome);
                             }
                         }
@@ -756,6 +812,10 @@ impl GameServerHost {
                     });
                 };
                 let from_id = self.config.read().await.server_id.clone();
+                let public_endpoint = std::env::var("AEGIS_PUBLIC_ENDPOINT")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(target.endpoint);
                 match self.tokens.issue_transfer_ticket(
                     Uuid::now_v7(),
                     account_id,
@@ -765,7 +825,7 @@ impl GameServerHost {
                 ) {
                     Ok((ticket, _)) => Some(ServerMessage::TransferTicket {
                         to_server_id: target.server_id,
-                        endpoint: target.endpoint,
+                        endpoint: public_endpoint,
                         ticket,
                     }),
                     Err(e) => Some(ServerMessage::Error {
@@ -873,6 +933,12 @@ impl GameServerHost {
         loop {
             tokio::select! {
                 _ = interval.tick() => {
+                    let grace_secs = self.config.read().await.reconnect_grace_secs;
+                    let ttl = Duration::from_secs(grace_secs);
+                    self.grace_cache
+                        .lock()
+                        .expect("grace cache")
+                        .retain(|_, entry| entry.disconnected_at.elapsed() <= ttl);
                     match self.store.expire_stale_ranks().await {
                         Ok(0) => {}
                         Ok(n) => tracing::info!(closed = n, "closed expired rank assignments"),
@@ -886,8 +952,10 @@ impl GameServerHost {
 
     pub async fn run_simulation_loop(self: Arc<Self>) {
         let tick_hz = self.config.read().await.tick_rate_hz.max(1);
-        let dt_secs = 1.0 / (tick_hz as f32);
-        let mut interval = tokio::time::interval(Duration::from_secs_f32(dt_secs));
+        let nominal_dt = 1.0 / (tick_hz as f32);
+        let mut interval = tokio::time::interval(Duration::from_secs_f32(nominal_dt));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_tick_at = Instant::now();
         let mut shutdown_rx = self.shutdown_tx.subscribe();
         let mut heartbeat_counter: u64 = 0;
 
@@ -900,6 +968,9 @@ impl GameServerHost {
                     }
                 }
                 _ = interval.tick() => {
+                    let now = Instant::now();
+                    let dt_secs = now.duration_since(last_tick_at).as_secs_f32().clamp(0.001, 0.25);
+                    last_tick_at = now;
                     self.metrics.ticks_total.inc();
                     let events = {
                         let content = self.content.read().await;
@@ -911,8 +982,25 @@ impl GameServerHost {
                         let _ = self.broadcast_tx.send(ServerMessage::HiveAlert { wave, event, warnings });
                     }
 
+                    if let Some(failed_wave) = events.squad_wiped {
+                        let intermission_secs = self.config.read().await.gameplay.intermission_secs;
+                        let _ = self.broadcast_tx.send(ServerMessage::Announcement {
+                            actor: "SYSTEM".into(),
+                            message: format!(
+                                "Squad wiped on Wave #{failed_wave}. Retrying in {intermission_secs}s."
+                            ),
+                        });
+                    }
+
                     if let Some((wave, event_xp, survivors)) = events.wave_completed {
                         let cfg = self.config.read().await;
+                        let _ = self.broadcast_tx.send(ServerMessage::Announcement {
+                            actor: "SYSTEM".into(),
+                            message: format!(
+                                "Wave #{wave} cleared! Next wave in {}s.",
+                                cfg.gameplay.intermission_secs
+                            ),
+                        });
                         let (granted, mult) = self.progression.calculate_wave_reward(
                             wave,
                             event_xp,
@@ -923,7 +1011,7 @@ impl GameServerHost {
                             if let Ok(mut stats) = self.store.get_progression(pid).await {
                                 let out = self.progression.apply_xp(&mut stats, granted, granted, mult, 1.0, XpSource::WaveCompletion);
                                 let delta = PlayerStats { waves_survived: 1, ..Default::default() };
-                                let _ = self.store.record_xp_and_stats(
+                                if let Err(e) = self.store.record_xp_and_stats(
                                     Uuid::now_v7(),
                                     pid,
                                     &cfg.server_id,
@@ -933,7 +1021,9 @@ impl GameServerHost {
                                     mult,
                                     1.0,
                                     &delta,
-                                ).await;
+                                ).await {
+                                    tracing::warn!(%pid, "failed to record wave completion XP: {e}");
+                                }
                             }
                         }
                     }

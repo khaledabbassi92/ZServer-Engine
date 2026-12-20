@@ -80,7 +80,7 @@ export function TacticalRadar({
   const [selectedZombieId, setSelectedZombieId] = useState<number | null>(null);
   const [moveTarget, setMoveTarget] = useState<Vec3 | null>(null);
   const [logs, setLogs] = useState<CombatLogEntry[]>([]);
-  const [spawnArchetype, setSpawnArchetype] = useState('SHAMBLER');
+  const [spawnArchetype, setSpawnArchetype] = useState('DRONE');
   const [spawnCount, setSpawnCount] = useState(3);
   const [difficultyChoice, setDifficultyChoice] = useState('hazard');
   const [directorBusy, setDirectorBusy] = useState(false);

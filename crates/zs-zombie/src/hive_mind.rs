@@ -61,6 +61,7 @@ impl SquadTelemetry {
         self.total_damage = 0.0;
         self.precision_kills = 0;
         self.total_kills = 0;
+        self.camping_index = 0.0;
     }
 }
 

@@ -88,11 +88,14 @@ pub struct WorldSnapshot {
 }
 
 #[derive(Debug, Clone)]
+const ARENA_HALF_EXTENT: f32 = 30.0;
+const ZOMBIE_SEPARATION_RADIUS: f32 = 1.15;
+
 pub struct TickEvents {
     pub wave_completed: Option<(u32, f32, Vec<AccountId>)>,
     pub wave_started: Option<(u32, Option<String>, Vec<String>)>,
     pub player_deaths: Vec<AccountId>,
-    pub squad_wiped: bool,
+    pub squad_wiped: Option<u32>,
 }
 
 pub struct ZombieWorld {
@@ -104,6 +107,8 @@ pub struct ZombieWorld {
     pub difficulty: DifficultyPreset,
     pub enable_adaptation: bool,
     pub intermission_secs: f32,
+    pub empty_lobby_grace_secs: f32,
+    empty_lobby_timer_secs: f32,
     pub players: HashMap<AccountId, PlayerEntityState>,
     pub zombies: HashMap<u64, ZombieEntityState>,
     pub pending_spawn_queue: Vec<String>,
@@ -128,6 +133,8 @@ impl ZombieWorld {
             difficulty,
             enable_adaptation,
             intermission_secs: intermission_secs as f32,
+            empty_lobby_grace_secs: 90.0,
+            empty_lobby_timer_secs: 0.0,
             players: HashMap::new(),
             zombies: HashMap::new(),
             pending_spawn_queue: Vec::new(),
@@ -138,16 +145,27 @@ impl ZombieWorld {
         }
     }
 
+    pub fn reset_to_lobby(&mut self) {
+        self.phase = WavePhase::Lobby;
+        self.phase_timer_secs = 0.0;
+        self.empty_lobby_timer_secs = 0.0;
+        self.wave_number = 0;
+        self.zombies.clear();
+        self.pending_spawn_queue.clear();
+        self.active_event = None;
+        self.spawn_accumulator_secs = 0.0;
+        self.hive.active_mutations.clear();
+        self.hive.rally_points.clear();
+        self.hive.telemetry.reset_wave();
+    }
+
     pub fn upsert_player(&mut self, account_id: AccountId, username: String, level: u32) {
+        self.empty_lobby_timer_secs = 0.0;
         self.players
             .entry(account_id)
             .and_modify(|p| {
                 p.username = username.clone();
                 p.level = level;
-                p.alive = true;
-                if p.hp <= 0.0 {
-                    p.hp = p.max_hp;
-                }
             })
             .or_insert_with(|| PlayerEntityState {
                 account_id,
@@ -165,19 +183,26 @@ impl ZombieWorld {
 
     pub fn remove_player(&mut self, account_id: AccountId) {
         self.players.remove(&account_id);
-        if self.players.is_empty() {
-            self.phase = WavePhase::Lobby;
-            self.zombies.clear();
-            self.pending_spawn_queue.clear();
+        if self.players.is_empty() && self.phase != WavePhase::Lobby {
+            // Preserve the active wave during the reconnect grace window instead of wiping immediately.
+            self.empty_lobby_timer_secs = self.empty_lobby_grace_secs.max(0.0);
+            if self.empty_lobby_timer_secs <= 0.0 {
+                self.reset_to_lobby();
+            }
         }
     }
 
     pub fn update_player_movement(&mut self, account_id: AccountId, pos: Vec3, aim: Vec3) {
         if let Some(p) = self.players.get_mut(&account_id) {
-            if p.alive {
+            if p.alive && pos.x.is_finite() && pos.y.is_finite() && pos.z.is_finite() {
+                let clamped = Vec3::new(
+                    pos.x.clamp(-ARENA_HALF_EXTENT, ARENA_HALF_EXTENT),
+                    pos.y.clamp(0.0, 8.0),
+                    pos.z.clamp(-ARENA_HALF_EXTENT, ARENA_HALF_EXTENT),
+                );
                 // Clamp teleportation delta per update for basic movement sanity
-                if p.position.distance_to(&pos) <= 12.0 {
-                    p.position = pos;
+                if p.position.distance_to(&clamped) <= 12.0 {
+                    p.position = clamped;
                 }
                 p.aim_dir = aim.normalized();
             }
@@ -288,30 +313,32 @@ impl ZombieWorld {
             .get(&intent.weapon_id)
             .ok_or_else(|| CoreError::NotFound(format!("unknown weapon `{}`", intent.weapon_id)))?;
 
-        let shooter = self
-            .players
-            .get_mut(&intent.shooter_id)
-            .ok_or_else(|| CoreError::NotFound("shooter not active in world".into()))?;
+        let shooter_pos = {
+            let shooter = self
+                .players
+                .get(&intent.shooter_id)
+                .ok_or_else(|| CoreError::NotFound("shooter not active in world".into()))?;
 
-        if !shooter.alive {
-            return Err(CoreError::Validation("downed players cannot fire".into()));
-        }
-        if shooter.level < weapon.unlock_level {
-            return Err(CoreError::Forbidden(format!(
-                "weapon.unlock.level_{}",
-                weapon.unlock_level
-            )));
-        }
-        // Server-side fire rate enforcement (with tiny 25ms jitter margin)
-        if self.sim_time_ms.saturating_sub(shooter.last_fire_ms) + 25 < weapon.fire_interval_ms {
-            return Err(CoreError::RateLimited(weapon.fire_interval_ms));
-        }
-        shooter.last_fire_ms = self.sim_time_ms;
-        let shooter_pos = shooter.position;
+            if !shooter.alive {
+                return Err(CoreError::Validation("downed players cannot fire".into()));
+            }
+            if shooter.level < weapon.unlock_level {
+                return Err(CoreError::Forbidden(format!(
+                    "weapon.unlock.level_{}",
+                    weapon.unlock_level
+                )));
+            }
+            // Server-side fire rate enforcement (with tiny 25ms jitter margin)
+            if self.sim_time_ms.saturating_sub(shooter.last_fire_ms) + 25 < weapon.fire_interval_ms
+            {
+                return Err(CoreError::RateLimited(weapon.fire_interval_ms));
+            }
+            shooter.position
+        };
 
         let target = self
             .zombies
-            .get_mut(&intent.target_entity_id)
+            .get(&intent.target_entity_id)
             .ok_or_else(|| CoreError::NotFound("target zombie already eliminated".into()))?;
 
         let dist = shooter_pos.distance_to(&target.position);
@@ -328,6 +355,15 @@ impl ZombieWorld {
                 "shot vector outside target hit cone".into(),
             ));
         }
+
+        // Consume fire cooldown only after target, range, and aim-cone checks succeed.
+        if let Some(shooter) = self.players.get_mut(&intent.shooter_id) {
+            shooter.last_fire_ms = self.sim_time_ms;
+        }
+        let target = self
+            .zombies
+            .get_mut(&intent.target_entity_id)
+            .ok_or_else(|| CoreError::NotFound("target zombie already eliminated".into()))?;
 
         // Headshot validated by tight aim alignment
         let verified_headshot = intent.claim_headshot && dot >= 0.94;
@@ -378,21 +414,29 @@ impl ZombieWorld {
             wave_completed: None,
             wave_started: None,
             player_deaths: Vec::new(),
-            squad_wiped: false,
+            squad_wiped: None,
         };
 
-        let alive_positions: Vec<Vec3> = self
-            .players
-            .values()
-            .filter(|p| p.alive)
-            .map(|p| p.position)
-            .collect();
-        self.hive
-            .telemetry
-            .update_squad_movement(&alive_positions, dt_secs);
-
         if self.players.is_empty() {
+            if self.phase != WavePhase::Lobby {
+                self.empty_lobby_timer_secs -= dt_secs;
+                if self.empty_lobby_timer_secs <= 0.0 {
+                    self.reset_to_lobby();
+                }
+            }
             return events;
+        }
+
+        if self.phase == WavePhase::ActiveWave {
+            let alive_positions: Vec<Vec3> = self
+                .players
+                .values()
+                .filter(|p| p.alive)
+                .map(|p| p.position)
+                .collect();
+            self.hive
+                .telemetry
+                .update_squad_movement(&alive_positions, dt_secs);
         }
 
         match self.phase {
@@ -412,7 +456,9 @@ impl ZombieWorld {
                 self.tick_zombie_ai_and_attacks(dt_secs, &mut events.player_deaths);
 
                 if self.players.values().all(|p| !p.alive) {
-                    events.squad_wiped = true;
+                    let failed_wave = self.wave_number;
+                    events.squad_wiped = Some(failed_wave);
+                    self.wave_number = failed_wave.saturating_sub(1);
                     self.zombies.clear();
                     self.pending_spawn_queue.clear();
                     self.active_event = None;
@@ -469,9 +515,11 @@ impl ZombieWorld {
                     let angle = rng.gen_range(0.0..std::f32::consts::TAU);
                     let radius = rng.gen_range(18.0..28.0);
                     let pos = Vec3::new(
-                        self.hive.telemetry.squad_centroid.x + angle.cos() * radius,
+                        (self.hive.telemetry.squad_centroid.x + angle.cos() * radius)
+                            .clamp(-ARENA_HALF_EXTENT, ARENA_HALF_EXTENT),
                         0.0,
-                        self.hive.telemetry.squad_centroid.z + angle.sin() * radius,
+                        (self.hive.telemetry.squad_centroid.z + angle.sin() * radius)
+                            .clamp(-ARENA_HALF_EXTENT, ARENA_HALF_EXTENT),
                     );
                     self.spawn_zombie_from_def(def, pos);
                 }
@@ -501,6 +549,11 @@ impl ZombieWorld {
 
         let sim_ms = self.sim_time_ms;
         let rally_points = self.hive.rally_points.clone();
+        let existing_positions: Vec<(u64, Vec3)> = self
+            .zombies
+            .iter()
+            .map(|(id, z)| (*id, z.position))
+            .collect();
 
         for z in self.zombies.values_mut() {
             // Check coordinator rally aura
@@ -523,13 +576,43 @@ impl ZombieWorld {
             let tactical_goal =
                 self.hive
                     .compute_tactical_target(z.position, z.role, target_pos, z.entity_id);
-            let dir = tactical_goal.sub(&z.position);
+            let mut dir = tactical_goal.sub(&z.position);
             let dist_to_goal = dir.length();
-            if dist_to_goal > 0.5 {
+
+            // Gentle crowding separation so zombies do not stack identically on one coordinate.
+            let mut sep = Vec3::default();
+            for &(other_id, other_pos) in &existing_positions {
+                if other_id == z.entity_id {
+                    continue;
+                }
+                let diff = z.position.sub(&other_pos);
+                let d = diff.length();
+                if d > 1e-4 && d < ZOMBIE_SEPARATION_RADIUS {
+                    let push = (ZOMBIE_SEPARATION_RADIUS - d) / ZOMBIE_SEPARATION_RADIUS;
+                    let n = diff.normalized();
+                    sep.x += n.x * push;
+                    sep.z += n.z * push;
+                }
+            }
+
+            if dist_to_goal > 0.5 || sep.length() > 0.01 {
+                if dist_to_goal > 0.5 {
+                    let goal_dir = dir.normalized();
+                    dir = Vec3::new(goal_dir.x + sep.x * 0.6, 0.0, goal_dir.z + sep.z * 0.6);
+                } else {
+                    dir = sep;
+                }
                 let step_vec = dir.normalized();
-                let travel = (z.move_speed * speed_boost * dt_secs).min(dist_to_goal);
-                z.position.x += step_vec.x * travel;
-                z.position.z += step_vec.z * travel;
+                let travel = z.move_speed * speed_boost * dt_secs;
+                let step_len = if dist_to_goal > 0.5 {
+                    travel.min(dist_to_goal)
+                } else {
+                    travel * 0.5
+                };
+                z.position.x = (z.position.x + step_vec.x * step_len)
+                    .clamp(-ARENA_HALF_EXTENT, ARENA_HALF_EXTENT);
+                z.position.z = (z.position.z + step_vec.z * step_len)
+                    .clamp(-ARENA_HALF_EXTENT, ARENA_HALF_EXTENT);
             }
 
             let dist_to_player = z.position.distance_to(&target_pos);
@@ -623,6 +706,7 @@ fn build_wave_roster(
     }
 
     let mut rng = rand::thread_rng();
+    let event_id = event.map(|e| e.id.as_str());
     while budget >= candidates[0].spawn_cost && roster.len() < 160 {
         let affordable: Vec<&&ZombieArchetypeDef> = candidates
             .iter()
@@ -631,7 +715,24 @@ fn build_wave_roster(
         if affordable.is_empty() {
             break;
         }
-        let pick = affordable[rng.gen_range(0..affordable.len())];
+        let weights: Vec<u32> = affordable
+            .iter()
+            .map(|z| match event_id {
+                Some("BLACKOUT_SURGE") if z.id == "STALKER" => 3,
+                Some("BIO_FOG") if z.id == "BILE_CASTER" || z.id == "SYNAPSE_NODE" => 3,
+                _ => 1,
+            })
+            .collect();
+        let total_weight: u32 = weights.iter().sum();
+        let mut roll = rng.gen_range(0..total_weight);
+        let mut pick = affordable[0];
+        for (idx, w) in weights.iter().enumerate() {
+            if roll < *w {
+                pick = affordable[idx];
+                break;
+            }
+            roll -= *w;
+        }
         roster.push(pick.id.clone());
         budget -= pick.spawn_cost;
     }
@@ -733,7 +834,7 @@ mod tests {
             }
             if !ev.player_deaths.is_empty() {
                 died = true;
-                assert!(ev.squad_wiped);
+                assert!(ev.squad_wiped.is_some());
                 break;
             }
         }
@@ -744,5 +845,57 @@ mod tests {
             "stationary player should eventually take lethal melee damage"
         );
         assert!(world.hive.telemetry.camping_index > 0.2);
+    }
+
+    #[test]
+    fn empty_lobby_preserves_wave_during_grace_window() {
+        let content = load_test_content();
+        let mut world = ZombieWorld::new(DifficultyPreset::Hazard, 15, true);
+        world.empty_lobby_grace_secs = 30.0;
+        let pid = Uuid::new_v4();
+        world.upsert_player(pid, "Solo".into(), 5);
+        world.start_next_wave(&content);
+        assert_eq!(world.wave_number, 1);
+        assert_eq!(world.phase, WavePhase::ActiveWave);
+
+        world.remove_player(pid);
+        world.step(10.0, &content);
+        assert_eq!(world.phase, WavePhase::ActiveWave);
+        assert_eq!(world.wave_number, 1);
+
+        world.upsert_player(pid, "Solo".into(), 5);
+        world.step(0.5, &content);
+        assert_eq!(world.phase, WavePhase::ActiveWave);
+
+        // Once grace fully expires with no players, wave resets cleanly to Lobby wave 0.
+        world.remove_player(pid);
+        world.step(31.0, &content);
+        assert_eq!(world.phase, WavePhase::Lobby);
+        assert_eq!(world.wave_number, 0);
+        assert!(world.zombies.is_empty());
+        assert!(world.pending_spawn_queue.is_empty());
+    }
+
+    #[test]
+    fn missed_or_invalid_shot_does_not_consume_cooldown() {
+        let content = load_test_content();
+        let mut world = ZombieWorld::new(DifficultyPreset::Hazard, 15, true);
+        let pid = Uuid::new_v4();
+        world.upsert_player(pid, "Scout02".into(), 10);
+        world.sim_time_ms = 2000;
+
+        let miss = world.process_fire_intent(
+            &FireIntent {
+                shooter_id: pid,
+                weapon_id: "M24_MARKSMAN".into(),
+                aim_dir: Vec3::new(0.0, 0.0, 1.0),
+                target_entity_id: 99999,
+                claim_headshot: false,
+                client_seq: 1,
+            },
+            &content,
+        );
+        assert!(matches!(miss, Err(CoreError::NotFound(_))));
+        assert_eq!(world.players.get(&pid).unwrap().last_fire_ms, 0);
     }
 }
