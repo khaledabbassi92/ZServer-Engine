@@ -87,10 +87,10 @@ pub struct WorldSnapshot {
     pub zombies: Vec<ZombieEntityState>,
 }
 
-#[derive(Debug, Clone)]
 const ARENA_HALF_EXTENT: f32 = 30.0;
 const ZOMBIE_SEPARATION_RADIUS: f32 = 1.15;
 
+#[derive(Debug, Clone)]
 pub struct TickEvents {
     pub wave_completed: Option<(u32, f32, Vec<AccountId>)>,
     pub wave_started: Option<(u32, Option<String>, Vec<String>)>,
