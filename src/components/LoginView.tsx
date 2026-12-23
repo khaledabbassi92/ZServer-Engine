@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { loginOperator, verifyStaff } from '../api/client';
 import type { AuthResponse, PlatformStatusResponse } from '../types/aegis';
+import { Notice } from './ui/Notice';
 
 interface LoginViewProps {
   platformStatus: PlatformStatusResponse | null;
@@ -12,6 +13,9 @@ export function LoginView({ platformStatus, onAuthenticated }: LoginViewProps) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const rustHealthy = Boolean(platformStatus?.rust_healthy);
+  const rustRunning = Boolean(platformStatus?.rust_running);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -43,71 +47,77 @@ export function LoginView({ platformStatus, onAuthenticated }: LoginViewProps) {
   }
 
   return (
-    <div className="min-h-screen bg-[#050507] text-zinc-100 flex items-center justify-center px-4 py-10">
-      <div className="w-full max-w-sm border border-zinc-800 bg-[#0b0b0f]">
-        <div className="px-6 py-5 border-b border-zinc-800 flex items-baseline justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-bold uppercase text-white leading-none">
-              Aegis <span className="text-red-500">Ops</span>
-            </h1>
-            <p className="text-[11px] text-zinc-500 mt-1">Staff Login</p>
+    <div className="min-h-screen bg-[#0c0c0e] text-zinc-200 flex items-center justify-center p-4">
+      <div className="w-full max-w-sm bg-[#121216] border border-[#26262e] rounded-[3px]">
+        <div className="px-5 py-4 border-b border-[#24242b] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-2 h-6 bg-red-600 shrink-0" aria-hidden="true" />
+            <div>
+              <h1 className="text-[15px] font-semibold text-zinc-100 leading-none">
+                Aegis Ops
+              </h1>
+              <p className="text-[11px] text-zinc-500 mt-1">ZServer-Engine Staff Console</p>
+            </div>
           </div>
-          <span
-            className={`text-[11px] font-semibold uppercase ${
-              platformStatus?.rust_healthy ? 'text-red-400' : 'text-zinc-500'
-            }`}
-          >
-            {platformStatus?.rust_healthy ? 'RUST UP' : 'RUST WAIT'}
+          <span className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                rustHealthy ? 'bg-emerald-500' : rustRunning ? 'bg-amber-500' : 'bg-red-500'
+              }`}
+            />
+            {rustHealthy ? 'Online' : rustRunning ? 'Starting' : 'Offline'}
           </span>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="p-6 flex flex-col gap-4">
-          <label className="flex flex-col gap-1.5 text-xs">
-            <span className="text-zinc-400 uppercase tracking-wider text-[11px]">Username</span>
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-5 flex flex-col gap-3.5">
+          {!rustHealthy && (
+            <Notice tone="warn">
+              Rust server is currently unreachable. Start the server before signing in.
+            </Notice>
+          )}
+
+          <label className="flex flex-col gap-1 text-[11.5px]">
+            <span className="text-zinc-300 font-medium">Username</span>
             <input
               type="text"
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="Admin username"
+              placeholder="Staff username"
               autoFocus
-              className="bg-[#050507] border border-zinc-800 focus:border-red-500 focus:outline-none px-3 py-2 text-xs text-zinc-100"
+              className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-3 py-2 text-[12.5px] text-zinc-100 rounded-[2px]"
             />
           </label>
 
-          <label className="flex flex-col gap-1.5 text-xs">
-            <span className="text-zinc-400 uppercase tracking-wider text-[11px]">Password</span>
+          <label className="flex flex-col gap-1 text-[11.5px]">
+            <span className="text-zinc-300 font-medium">Password</span>
             <input
               type="password"
               autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Password"
-              className="bg-[#050507] border border-zinc-800 focus:border-red-500 focus:outline-none px-3 py-2 text-xs text-zinc-100"
+              className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-3 py-2 text-[12.5px] text-zinc-100 rounded-[2px]"
             />
           </label>
 
-          {error && (
-            <div className="border border-red-700 bg-red-950/40 px-3 py-2 text-xs text-red-200">
-              {error}
-            </div>
-          )}
+          {error && <Notice tone="error">{error}</Notice>}
 
           <button
             type="submit"
             disabled={busy}
-            className="w-full py-2.5 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-semibold uppercase tracking-widest cursor-pointer transition-colors"
+            className="w-full py-2 bg-red-700 hover:bg-red-600 disabled:opacity-50 text-white text-[12.5px] font-medium rounded-[2px] cursor-pointer transition-colors"
           >
-            {busy ? 'Signing In...' : 'Sign In'}
+            {busy ? 'Authenticating...' : 'Sign In'}
           </button>
 
-          <div className="text-[11px] text-zinc-500 leading-relaxed pt-2 border-t border-zinc-900">
-            Accounts are authenticated by the Rust server and initialized from{' '}
-            <span className="text-zinc-300">
+          <p className="text-[11px] text-zinc-500 leading-relaxed pt-2 border-t border-[#202026]">
+            Authenticated directly by the Rust server using accounts configured in{' '}
+            <span className="font-mono text-zinc-400">
               {platformStatus?.admin_config_path || 'config/admin.toml'}
             </span>
-            . Tokens stay in memory only.
-          </div>
+            . Session tokens remain in memory only.
+          </p>
         </form>
       </div>
     </div>

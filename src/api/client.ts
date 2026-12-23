@@ -1,6 +1,7 @@
 import type {
   AdminOverviewResponse,
   AuthResponse,
+  CatalogResponse,
   CommandOutput,
   DemoRunResponse,
   MeResponse,
@@ -76,6 +77,10 @@ export function fetchCurrentOperator(token: string): Promise<MeResponse> {
 
 export function fetchWorldState(): Promise<WorldStateResponse> {
   return apiRequest<WorldStateResponse>('/api/v1/world');
+}
+
+export function fetchCatalog(): Promise<CatalogResponse> {
+  return apiRequest<CatalogResponse>('/api/v1/catalog');
 }
 
 export function fetchAdminOverview(token: string): Promise<AdminOverviewResponse> {
