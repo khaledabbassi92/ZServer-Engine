@@ -623,13 +623,14 @@ impl GameServerHost {
             return Err(CoreError::Unauthorized("session revoked or unknown".into()));
         }
 
-        let (server_id, tick_rate_hz, max_players, grace_secs) = {
+        let (server_id, tick_rate_hz, max_players, grace_secs, enable_rank_mods) = {
             let cfg = self.config.read().await;
             (
                 cfg.server_id.clone(),
                 cfg.tick_rate_hz,
                 cfg.max_players,
                 cfg.reconnect_grace_secs,
+                cfg.gameplay.enable_rank_gameplay_modifiers,
             )
         };
 
@@ -663,6 +664,18 @@ impl GameServerHost {
         };
         let resumed = recovered.is_some();
 
+        let loadout = if enable_rank_mods {
+            let assignments = self
+                .store
+                .list_player_ranks(claims.account_id)
+                .await
+                .unwrap_or_default();
+            let reg = self.ranks.read().await;
+            reg.resolve_gameplay_loadout(&assignments, Utc::now(), &server_id)
+        } else {
+            zs_core::EffectiveLoadoutStats::default()
+        };
+
         {
             let mut world = self.world.write().await;
             world.empty_lobby_grace_secs = grace_secs as f32;
@@ -670,6 +683,14 @@ impl GameServerHost {
                 claims.account_id,
                 card.username.clone(),
                 card.progression.stats.level,
+            );
+            world.apply_player_loadout(
+                claims.account_id,
+                loadout.max_hp,
+                loadout.move_speed_multiplier,
+                loadout.damage_resistance,
+                Some(&loadout.starting_weapon),
+                resumed,
             );
             if let Some(entry) = recovered {
                 if let Some(p) = world.players.get_mut(&claims.account_id) {
@@ -842,10 +863,50 @@ impl GameServerHost {
                     claim_headshot,
                     client_seq: seq,
                 };
+                let (server_id, enable_rank_mods) = {
+                    let cfg = self.config.read().await;
+                    (
+                        cfg.server_id.clone(),
+                        cfg.gameplay.enable_rank_gameplay_modifiers,
+                    )
+                };
                 let content = self.content.read().await;
+                let mut bypass_level = false;
+                if let Some(weapon_def) = content.weapons.get(&intent.weapon_id) {
+                    if enable_rank_mods || weapon_def.required_permission.is_some() {
+                        let assignments = self
+                            .store
+                            .list_player_ranks(account_id)
+                            .await
+                            .unwrap_or_default();
+                        let now = Utc::now();
+                        let reg = self.ranks.read().await;
+                        let granted_by_rank = if enable_rank_mods {
+                            reg.resolve_gameplay_loadout(&assignments, now, &server_id)
+                                .granted_weapons
+                                .iter()
+                                .any(|w| w == &intent.weapon_id)
+                        } else {
+                            false
+                        };
+                        bypass_level = granted_by_rank;
+                        if let Some(req_perm) = &weapon_def.required_permission {
+                            let has_perm =
+                                reg.has_permission(&assignments, req_perm, now, &server_id);
+                            if !has_perm && !granted_by_rank {
+                                return Some(ServerMessage::Error {
+                                    message: format!(
+                                        "weapon `{}` requires permission `{req_perm}`",
+                                        weapon_def.id
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                }
                 let hit = {
                     let mut world = self.world.write().await;
-                    world.process_fire_intent(&intent, &content)
+                    world.process_fire_intent_with_access(&intent, &content, bypass_level)
                 };
 
                 match hit {

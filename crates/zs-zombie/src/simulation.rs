@@ -4,7 +4,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 use zs_core::content::{ContentPack, WaveEventDefinition, ZombieArchetypeDef, ZombieTacticalRole};
-use zs_core::{AccountId, CoreError, CoreResult, DifficultyPreset, Vec3};
+use zs_core::{
+    AccountId, CoreError, CoreResult, DifficultyPreset, Vec3, BASE_PLAYER_MAX_HP,
+    DEFAULT_STARTING_WEAPON, MAX_RANK_DAMAGE_RESISTANCE, MAX_RANK_MOVE_SPEED, MIN_RANK_MOVE_SPEED,
+};
+
+fn default_one() -> f32 {
+    1.0
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,6 +29,10 @@ pub struct PlayerEntityState {
     pub aim_dir: Vec3,
     pub hp: f32,
     pub max_hp: f32,
+    #[serde(default = "default_one")]
+    pub move_speed_multiplier: f32,
+    #[serde(default)]
+    pub damage_resistance: f32,
     pub alive: bool,
     pub equipped_weapon: String,
     pub last_fire_ms: u64,
@@ -172,13 +183,58 @@ impl ZombieWorld {
                 username,
                 position: Vec3::new(0.0, 0.0, 0.0),
                 aim_dir: Vec3::new(0.0, 0.0, 1.0),
-                hp: 100.0,
-                max_hp: 100.0,
+                hp: BASE_PLAYER_MAX_HP,
+                max_hp: BASE_PLAYER_MAX_HP,
+                move_speed_multiplier: 1.0,
+                damage_resistance: 0.0,
                 alive: true,
-                equipped_weapon: "MK18_CARBINE".to_string(),
+                equipped_weapon: DEFAULT_STARTING_WEAPON.to_string(),
                 last_fire_ms: 0,
                 level,
             });
+    }
+
+    /// Applies resolved loadout parameters from the outer server layer.
+    /// Keeps `zs-zombie` decoupled from ranks, permissions, or progression rules.
+    pub fn apply_player_loadout(
+        &mut self,
+        account_id: AccountId,
+        max_hp: f32,
+        move_speed_multiplier: f32,
+        damage_resistance: f32,
+        starting_weapon: Option<&str>,
+        preserve_hp_ratio: bool,
+    ) {
+        if let Some(p) = self.players.get_mut(&account_id) {
+            let safe_max_hp = if max_hp.is_finite() && max_hp > 0.0 {
+                max_hp.round()
+            } else {
+                BASE_PLAYER_MAX_HP
+            };
+            let prev_max = p.max_hp.max(1.0);
+            let ratio = (p.hp / prev_max).clamp(0.0, 1.0);
+            p.max_hp = safe_max_hp;
+            if p.alive {
+                p.hp = if preserve_hp_ratio {
+                    (safe_max_hp * ratio).round().clamp(1.0, safe_max_hp)
+                } else {
+                    safe_max_hp
+                };
+            }
+            p.move_speed_multiplier = if move_speed_multiplier.is_finite() {
+                move_speed_multiplier.clamp(MIN_RANK_MOVE_SPEED, MAX_RANK_MOVE_SPEED)
+            } else {
+                1.0
+            };
+            p.damage_resistance = if damage_resistance.is_finite() {
+                damage_resistance.clamp(0.0, MAX_RANK_DAMAGE_RESISTANCE)
+            } else {
+                0.0
+            };
+            if let Some(sw) = starting_weapon {
+                p.equipped_weapon = sw.to_string();
+            }
+        }
     }
 
     pub fn remove_player(&mut self, account_id: AccountId) {
@@ -308,6 +364,17 @@ impl ZombieWorld {
         intent: &FireIntent,
         content: &ContentPack,
     ) -> CoreResult<CombatHitOutcome> {
+        self.process_fire_intent_with_access(intent, content, false)
+    }
+
+    /// Server-authoritative fire validation where the caller may indicate that an external
+    /// loadout grant bypasses the weapon's level requirement.
+    pub fn process_fire_intent_with_access(
+        &mut self,
+        intent: &FireIntent,
+        content: &ContentPack,
+        bypass_level_check: bool,
+    ) -> CoreResult<CombatHitOutcome> {
         let weapon = content
             .weapons
             .get(&intent.weapon_id)
@@ -322,7 +389,7 @@ impl ZombieWorld {
             if !shooter.alive {
                 return Err(CoreError::Validation("downed players cannot fire".into()));
             }
-            if shooter.level < weapon.unlock_level {
+            if !bypass_level_check && shooter.level < weapon.unlock_level {
                 return Err(CoreError::Forbidden(format!(
                     "weapon.unlock.level_{}",
                     weapon.unlock_level
@@ -621,7 +688,11 @@ impl ZombieWorld {
             {
                 z.last_attack_ms = sim_ms;
                 if let Some(player) = self.players.get_mut(&target_id) {
-                    player.hp -= z.attack_damage;
+                    let res = player
+                        .damage_resistance
+                        .clamp(0.0, MAX_RANK_DAMAGE_RESISTANCE);
+                    let incoming = (z.attack_damage * (1.0 - res)).max(1.0);
+                    player.hp -= incoming;
                     if player.hp <= 0.0 && player.alive {
                         player.hp = 0.0;
                         player.alive = false;

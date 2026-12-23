@@ -9,7 +9,6 @@ import {
   sanitizeArg,
 } from '../../lib/adminUtils';
 import type { AdminOverviewResponse, PunishmentRecord } from '../../types/aegis';
-import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { Notice } from '../ui/Notice';
 
 interface ModerationPageProps {
@@ -43,12 +42,6 @@ export function ModerationPage({
   const [action, setAction] = useState<'warn' | 'mute' | 'kick' | 'tempban' | 'ban'>('warn');
   const [duration, setDuration] = useState('1h');
   const [reason, setReason] = useState('');
-  const [confirmBanDlg, setConfirmBanDlg] = useState<{
-    kind: 'ban' | 'tempban' | 'kick';
-    username: string;
-    duration: string;
-    reason: string;
-  } | null>(null);
 
   const [cmdBusy, setCmdBusy] = useState(false);
   const [cmdOutput, setCmdOutput] = useState<{
@@ -133,36 +126,20 @@ export function ModerationPage({
   function handleNewSubmit(e: React.FormEvent) {
     e.preventDefault();
     const user = sanitizeArg(targetUser);
-    const cleanReason = sanitizeArg(reason) || 'Admin moderation action';
+    const cleanReason = sanitizeArg(reason) || 'Admin action';
     const cleanDur = sanitizeArg(duration) || '1h';
     if (!user) return;
-
-    if (action === 'ban' || action === 'tempban' || action === 'kick') {
-      setConfirmBanDlg({ kind: action, username: user, duration: cleanDur, reason: cleanReason });
-      return;
-    }
 
     if (action === 'warn') {
       void runCmd(`/warn ${user} ${cleanReason}`);
     } else if (action === 'mute') {
       void runCmd(`/mute ${user} ${cleanDur} ${cleanReason}`);
-    }
-    setReason('');
-    setShowNewForm(false);
-  }
-
-  async function handleConfirmedSanction({ reason: finalReason, duration: finalDur }: { reason: string; duration: string }) {
-    if (!confirmBanDlg) return;
-    const dlg = confirmBanDlg;
-    setConfirmBanDlg(null);
-    const r = sanitizeArg(finalReason) || dlg.reason;
-    const d = sanitizeArg(finalDur) || dlg.duration;
-    if (dlg.kind === 'kick') {
-      await runCmd(`/kick ${dlg.username} ${r}`);
-    } else if (dlg.kind === 'tempban') {
-      await runCmd(`/tempban ${dlg.username} ${d} ${r}`);
+    } else if (action === 'kick') {
+      void runCmd(`/kick ${user} ${cleanReason}`);
+    } else if (action === 'tempban') {
+      void runCmd(`/tempban ${user} ${cleanDur} ${cleanReason}`);
     } else {
-      await runCmd(`/ban ${dlg.username} ${r} --confirm`);
+      void runCmd(`/ban ${user} ${cleanReason}`);
     }
     setReason('');
     setShowNewForm(false);
@@ -288,12 +265,12 @@ export function ModerationPage({
           </label>
 
           <label className="sm:col-span-3 flex flex-col gap-1 text-[11px] text-zinc-400">
-            <span>Reason</span>
+            <span>Reason (optional)</span>
             <input
               type="text"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="Reason for audit trail..."
+              placeholder="Optional reason..."
               className="bg-[#0c0c0e] border border-[#2a2a33] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] text-zinc-100 rounded-[2px]"
             />
           </label>
@@ -449,33 +426,6 @@ export function ModerationPage({
         Punishment records are sourced directly from the server overview API. Individual command audit records with actor labels are available in the Logs section.
       </div>
 
-      <ConfirmDialog
-        open={confirmBanDlg !== null}
-        busy={cmdBusy}
-        title={
-          confirmBanDlg?.kind === 'kick'
-            ? `Kick ${confirmBanDlg.username}`
-            : confirmBanDlg?.kind === 'tempban'
-              ? `Temporarily ban ${confirmBanDlg.username}`
-              : confirmBanDlg?.kind === 'ban'
-                ? `Permanently ban ${confirmBanDlg.username}`
-                : ''
-        }
-        description="Confirm this moderation action. It executes immediately through the Rust command engine and is recorded in the audit log."
-        confirmLabel={
-          confirmBanDlg?.kind === 'kick'
-            ? 'Kick Player'
-            : confirmBanDlg?.kind === 'tempban'
-              ? 'Apply Tempban'
-              : 'Confirm Permanent Ban'
-        }
-        requireReason
-        defaultReason={confirmBanDlg?.reason || ''}
-        showDuration={confirmBanDlg?.kind === 'tempban'}
-        defaultDuration={confirmBanDlg?.duration || '1d'}
-        onCancel={() => setConfirmBanDlg(null)}
-        onConfirm={(vals) => void handleConfirmedSanction(vals)}
-      />
     </div>
   );
 }

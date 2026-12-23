@@ -23,6 +23,10 @@ permissions = [
   { node = "queue.priority.tier1", effect = "allow" },
   { node = "loadout.preset_slot.extra_1", effect = "allow" },
 ]
+[player_identity_ranks.modifiers]
+max_hp_bonus = 10.0
+starting_weapon = "MK18_CARBINE"
+granted_weapons = ["M9_SIDEARM"]
 
 [[player_identity_ranks]]
 id = "BLACKSITE-UNDERWRITER"
@@ -40,6 +44,11 @@ permissions = [
   { node = "queue.priority.tier2", effect = "allow" },
   { node = "loadout.preset_slot.extra_2", effect = "allow" },
 ]
+[player_identity_ranks.modifiers]
+max_hp_bonus = 15.0
+damage_resistance = 0.05
+starting_weapon = "MK18_CARBINE"
+granted_weapons = ["M24_MARKSMAN"]
 
 [[player_identity_ranks]]
 id = "OMEGA-SPONSOR"
@@ -57,6 +66,12 @@ permissions = [
   { node = "cosmetic.killfeed.amber_accent", effect = "allow" },
   { node = "queue.priority.tier3", effect = "allow" },
 ]
+[player_identity_ranks.modifiers]
+max_hp_bonus = 25.0
+damage_resistance = 0.08
+move_speed_multiplier = 1.04
+starting_weapon = "MK18_CARBINE"
+granted_weapons = ["M24_MARKSMAN", "FRAG_LAUNCHER"]
 
 # --- PLAYER IDENTITY RANKS: EXPERIENCE & TACTICAL DESIGNATIONS ---
 
@@ -93,6 +108,10 @@ permissions = [
   { node = "cosmetic.tag.field_operative", effect = "allow" },
   { node = "game.callout.ping_elite", effect = "allow" },
 ]
+[player_identity_ranks.modifiers]
+max_hp_bonus = 15.0
+move_speed_multiplier = 1.03
+starting_weapon = "MK18_CARBINE"
 
 [[player_identity_ranks]]
 id = "HAZMAT-VETERAN"
@@ -109,6 +128,12 @@ permissions = [
   { node = "cosmetic.tag.hazmat_veteran", effect = "allow" },
   { node = "cosmetic.badge.respirator_seal", effect = "allow" },
 ]
+[player_identity_ranks.modifiers]
+max_hp_bonus = 30.0
+damage_resistance = 0.10
+move_speed_multiplier = 1.05
+starting_weapon = "MK18_CARBINE"
+granted_weapons = ["M24_MARKSMAN"]
 
 [[player_identity_ranks]]
 id = "BLACKWATCH-APEX"
@@ -125,6 +150,12 @@ permissions = [
   { node = "cosmetic.tag.blackwatch_apex", effect = "allow" },
   { node = "cosmetic.badge.apex_skull", effect = "allow" },
 ]
+[player_identity_ranks.modifiers]
+max_hp_bonus = 50.0
+damage_resistance = 0.15
+move_speed_multiplier = 1.08
+starting_weapon = "M24_MARKSMAN"
+granted_weapons = ["M24_MARKSMAN", "FRAG_LAUNCHER"]
 
 [[player_identity_ranks]]
 id = "SECTOR-ZERO-SURVIVOR"
@@ -139,6 +170,11 @@ permissions = [
   { node = "cosmetic.tag.sector_zero", effect = "allow" },
   { node = "cosmetic.badge.sector_zero_plate", effect = "allow" },
 ]
+[player_identity_ranks.modifiers]
+max_hp_bonus = 40.0
+damage_resistance = 0.12
+move_speed_multiplier = 1.06
+granted_weapons = ["FRAG_LAUNCHER"]
 
 # --- RANK SYNERGIES (PLAYER IDENTITY COMBINATIONS) ---
 
@@ -150,6 +186,11 @@ color_hex = "#22D3EE"
 required_ranks = ["HAZMAT-VETERAN", "BIO-PATRON"]
 cosmetic_loadout_tag = "decon-protocol-cyan"
 description = "Unlocked by holding both Hazmat Veteran and Bio-Containment Patron."
+[rank_synergies.modifiers]
+max_hp_bonus = 35.0
+damage_resistance = 0.12
+move_speed_multiplier = 1.06
+granted_weapons = ["M24_MARKSMAN"]
 
 [[rank_synergies]]
 id = "VANGUARD-CLASSIFIED"
@@ -159,6 +200,12 @@ color_hex = "#F8FAFC"
 required_ranks = ["BLACKWATCH-APEX", "SECTOR-ZERO-SURVIVOR"]
 cosmetic_loadout_tag = "redacted-blackout-plate"
 description = "Unlocked by holding both Blackwatch Apex and Sector-Zero Survivor."
+[rank_synergies.modifiers]
+max_hp_bonus = 60.0
+damage_resistance = 0.20
+move_speed_multiplier = 1.10
+starting_weapon = "FRAG_LAUNCHER"
+granted_weapons = ["M24_MARKSMAN", "FRAG_LAUNCHER"]
 
 # --- STAFF AUTHORITY ROLES (STRICTLY ISOLATED GOVERNANCE LAYER) ---
 

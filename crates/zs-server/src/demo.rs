@@ -314,6 +314,7 @@ pub async fn run_demo(custom_db_path: Option<PathBuf>) -> ExitCode {
                 scope_server_id: None,
             }],
             min_level_requirement: None,
+            modifiers: Default::default(),
             description: "wildcard allow test".into(),
         },
         RankDefinition {
@@ -331,6 +332,7 @@ pub async fn run_demo(custom_db_path: Option<PathBuf>) -> ExitCode {
                 scope_server_id: None,
             }],
             min_level_requirement: None,
+            modifiers: Default::default(),
             description: "exact deny test".into(),
         },
     ];
@@ -398,6 +400,7 @@ pub async fn run_demo(custom_db_path: Option<PathBuf>) -> ExitCode {
             scope_server_id: None,
         }],
         min_level_requirement: None,
+        modifiers: Default::default(),
         description: "malicious wildcard test".into(),
     };
     let firewall_blocked = RankRegistry::from_definitions(vec![malformed_rank], vec![]).is_err();

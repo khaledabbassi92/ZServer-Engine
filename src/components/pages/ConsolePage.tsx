@@ -23,7 +23,7 @@ const QUICK_COMMANDS = [
   '/server info',
   '/server list',
   '/rank diagnose',
-  '/rank sweep',
+  '/rank sweep --dry-run',
 ];
 
 export function ConsolePage({ onAfterCommand }: ConsolePageProps) {

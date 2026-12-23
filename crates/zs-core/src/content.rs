@@ -16,6 +16,87 @@ fn default_allow() -> PermissionEffect {
     PermissionEffect::Allow
 }
 
+pub const BASE_PLAYER_MAX_HP: f32 = 100.0;
+pub const MAX_RANK_HP_BONUS: f32 = 100.0;
+pub const MAX_RANK_DAMAGE_RESISTANCE: f32 = 0.45;
+pub const MIN_RANK_MOVE_SPEED: f32 = 0.5;
+pub const MAX_RANK_MOVE_SPEED: f32 = 1.25;
+pub const DEFAULT_STARTING_WEAPON: &str = "MK18_CARBINE";
+
+fn default_one() -> f32 {
+    1.0
+}
+
+/// Optional gameplay perks attached to PlayerIdentity ranks and synergies.
+/// Staff authority roles are strictly forbidden from carrying non-neutral modifiers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RankGameplayModifiers {
+    /// Additional max HP added on top of `BASE_PLAYER_MAX_HP` (highest-rank-wins).
+    #[serde(default)]
+    pub max_hp_bonus: f32,
+    /// Incoming damage reduction factor in `0.0..=MAX_RANK_DAMAGE_RESISTANCE` (highest-rank-wins).
+    #[serde(default)]
+    pub damage_resistance: f32,
+    /// Movement speed multiplier in `MIN_RANK_MOVE_SPEED..=MAX_RANK_MOVE_SPEED` (highest-rank-wins).
+    #[serde(default = "default_one")]
+    pub move_speed_multiplier: f32,
+    /// Optional default weapon equipped on spawn (highest-priority rank wins).
+    #[serde(default)]
+    pub starting_weapon: Option<String>,
+    /// Extra weapon IDs unlocked by this rank (union across active ranks; bypasses level gate).
+    #[serde(default)]
+    pub granted_weapons: Vec<String>,
+}
+
+impl Default for RankGameplayModifiers {
+    fn default() -> Self {
+        Self {
+            max_hp_bonus: 0.0,
+            damage_resistance: 0.0,
+            move_speed_multiplier: 1.0,
+            starting_weapon: None,
+            granted_weapons: Vec::new(),
+        }
+    }
+}
+
+impl RankGameplayModifiers {
+    pub fn is_neutral(&self) -> bool {
+        self.max_hp_bonus.abs() <= f32::EPSILON
+            && self.damage_resistance.abs() <= f32::EPSILON
+            && (self.move_speed_multiplier - 1.0).abs() <= f32::EPSILON
+            && self.starting_weapon.is_none()
+            && self.granted_weapons.is_empty()
+    }
+}
+
+/// Pure simulation loadout computed from a player's active PlayerIdentity ranks & synergies.
+/// Passed to `zs-zombie` so the simulation crate remains completely unaware of ranks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EffectiveLoadoutStats {
+    pub max_hp: f32,
+    pub max_hp_bonus: f32,
+    pub damage_resistance: f32,
+    pub move_speed_multiplier: f32,
+    pub starting_weapon: String,
+    pub granted_weapons: Vec<String>,
+    pub source_ranks: Vec<String>,
+}
+
+impl Default for EffectiveLoadoutStats {
+    fn default() -> Self {
+        Self {
+            max_hp: BASE_PLAYER_MAX_HP,
+            max_hp_bonus: 0.0,
+            damage_resistance: 0.0,
+            move_speed_multiplier: 1.0,
+            starting_weapon: DEFAULT_STARTING_WEAPON.to_string(),
+            granted_weapons: Vec::new(),
+            source_ranks: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RankDefinition {
     pub id: String,
@@ -32,6 +113,8 @@ pub struct RankDefinition {
     #[serde(default)]
     pub min_level_requirement: Option<u32>,
     #[serde(default)]
+    pub modifiers: RankGameplayModifiers,
+    #[serde(default)]
     pub description: String,
 }
 
@@ -43,6 +126,8 @@ pub struct RankSynergyDefinition {
     pub color_hex: String,
     pub required_ranks: Vec<String>,
     pub cosmetic_loadout_tag: String,
+    #[serde(default)]
+    pub modifiers: RankGameplayModifiers,
     pub description: String,
 }
 
@@ -137,6 +222,9 @@ pub struct WeaponDefinition {
     pub fire_interval_ms: u64,
     pub max_range: f32,
     pub unlock_level: u32,
+    /// Optional permission node required to use this weapon (in addition to level or granted_weapons).
+    #[serde(default)]
+    pub required_permission: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,8 +295,60 @@ impl ContentPack {
                 "weapons.toml must define at least one weapon".into(),
             ));
         }
+        for rank in &self.ranks {
+            validate_modifiers(&format!("rank `{}`", rank.id), &rank.modifiers, &self.weapons)?;
+        }
+        for syn in &self.synergies {
+            validate_modifiers(&format!("synergy `{}`", syn.id), &syn.modifiers, &self.weapons)?;
+        }
         Ok(())
     }
+}
+
+fn validate_modifiers(
+    label: &str,
+    m: &RankGameplayModifiers,
+    weapons: &HashMap<String, WeaponDefinition>,
+) -> CoreResult<()> {
+    if !m.max_hp_bonus.is_finite() || m.max_hp_bonus < 0.0 || m.max_hp_bonus > MAX_RANK_HP_BONUS {
+        return Err(CoreError::Config(format!(
+            "{label} max_hp_bonus ({}) must be in 0.0..={MAX_RANK_HP_BONUS}",
+            m.max_hp_bonus
+        )));
+    }
+    if !m.damage_resistance.is_finite()
+        || m.damage_resistance < 0.0
+        || m.damage_resistance > MAX_RANK_DAMAGE_RESISTANCE
+    {
+        return Err(CoreError::Config(format!(
+            "{label} damage_resistance ({}) must be in 0.0..={MAX_RANK_DAMAGE_RESISTANCE}",
+            m.damage_resistance
+        )));
+    }
+    if !m.move_speed_multiplier.is_finite()
+        || m.move_speed_multiplier < MIN_RANK_MOVE_SPEED
+        || m.move_speed_multiplier > MAX_RANK_MOVE_SPEED
+    {
+        return Err(CoreError::Config(format!(
+            "{label} move_speed_multiplier ({}) must be in {MIN_RANK_MOVE_SPEED}..={MAX_RANK_MOVE_SPEED}",
+            m.move_speed_multiplier
+        )));
+    }
+    if let Some(sw) = &m.starting_weapon {
+        if !weapons.contains_key(sw) {
+            return Err(CoreError::Config(format!(
+                "{label} starting_weapon `{sw}` does not exist in weapons.toml"
+            )));
+        }
+    }
+    for gw in &m.granted_weapons {
+        if !weapons.contains_key(gw) {
+            return Err(CoreError::Config(format!(
+                "{label} granted_weapons entry `{gw}` does not exist in weapons.toml"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn load_toml<T: serde::de::DeserializeOwned>(path: impl AsRef<Path>) -> CoreResult<T> {

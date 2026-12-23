@@ -202,6 +202,7 @@ fn synthetic_registry() -> RankRegistry {
         inherits_from: inherits.iter().map(|s| s.to_string()).collect(),
         permissions: rules,
         min_level_requirement: None,
+        modifiers: Default::default(),
         description: String::new(),
     };
     RankRegistry::from_definitions(
@@ -335,4 +336,42 @@ proptest! {
         let explained = reg.explain_permission(&assignments, node, now, SERVER);
         prop_assert_eq!(explained.allowed, reg.has_permission(&assignments, node, now, SERVER));
     }
+}
+
+#[test]
+fn gameplay_loadout_excludes_staff_and_uses_highest_rank_wins() {
+    let reg = real_registry();
+    let now = Utc::now();
+
+    // Staff-only account gets pure baseline stats.
+    let staff_only = reg.resolve_gameplay_loadout(&[assign("OVERSEER")], now, SERVER);
+    assert_eq!(staff_only.max_hp, 100.0);
+    assert_eq!(staff_only.damage_resistance, 0.0);
+    assert_eq!(staff_only.move_speed_multiplier, 1.0);
+    assert_eq!(staff_only.starting_weapon, "MK18_CARBINE");
+    assert!(staff_only.granted_weapons.is_empty());
+    assert!(staff_only.source_ranks.is_empty());
+
+    // Combining HAZMAT-VETERAN + BIO-PATRON triggers CONTAGION-SPECIALIST synergy (highest-rank-wins).
+    let combined = reg.resolve_gameplay_loadout(
+        &[assign("HAZMAT-VETERAN"), assign("BIO-PATRON"), assign("WATCH-OFFICER")],
+        now,
+        SERVER,
+    );
+    assert_eq!(combined.max_hp, 135.0);
+    assert!((combined.damage_resistance - 0.12).abs() < 1e-5);
+    assert!((combined.move_speed_multiplier - 1.06).abs() < 1e-5);
+    assert!(combined.granted_weapons.contains(&"M9_SIDEARM".to_string()));
+    assert!(combined.granted_weapons.contains(&"M24_MARKSMAN".to_string()));
+    assert!(combined.source_ranks.contains(&"CONTAGION-SPECIALIST".to_string()));
+    assert!(!combined.source_ranks.contains(&"WATCH-OFFICER".to_string()));
+
+    // Top synergy VANGUARD-CLASSIFIED unlocks FRAG_LAUNCHER starting weapon and 160 HP.
+    let apex = reg.resolve_gameplay_loadout(
+        &[assign("BLACKWATCH-APEX"), assign("SECTOR-ZERO-SURVIVOR")],
+        now,
+        SERVER,
+    );
+    assert_eq!(apex.max_hp, 160.0);
+    assert_eq!(apex.starting_weapon, "FRAG_LAUNCHER");
 }

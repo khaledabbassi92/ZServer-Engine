@@ -335,7 +335,7 @@ mod tests {
     use super::*;
     use chrono::Duration;
     use uuid::Uuid;
-    use zs_core::content::RankPermissionRule;
+    use zs_core::content::{RankGameplayModifiers, RankPermissionRule};
 
     fn sample_registry() -> RankRegistry {
         let ranks = vec![
@@ -354,6 +354,7 @@ mod tests {
                     scope_server_id: None,
                 }],
                 min_level_requirement: None,
+                modifiers: RankGameplayModifiers::default(),
                 description: String::new(),
             },
             RankDefinition {
@@ -371,6 +372,7 @@ mod tests {
                     scope_server_id: None,
                 }],
                 min_level_requirement: Some(25),
+                modifiers: RankGameplayModifiers::default(),
                 description: String::new(),
             },
             RankDefinition {
@@ -395,6 +397,7 @@ mod tests {
                     },
                 ],
                 min_level_requirement: None,
+                modifiers: RankGameplayModifiers::default(),
                 description: String::new(),
             },
         ];
@@ -406,6 +409,7 @@ mod tests {
             color_hex: "#22D3EE".into(),
             required_ranks: vec!["HAZMAT-VETERAN".into(), "BIO-PATRON".into()],
             cosmetic_loadout_tag: "decon-protocol-cyan".into(),
+            modifiers: RankGameplayModifiers::default(),
             description: String::new(),
         }];
 
@@ -500,6 +504,7 @@ mod tests {
                 scope_server_id: None,
             }],
             min_level_requirement: None,
+            modifiers: RankGameplayModifiers::default(),
             description: String::new(),
         };
         let overseer = RankDefinition {
@@ -517,6 +522,7 @@ mod tests {
                 scope_server_id: None,
             }],
             min_level_requirement: None,
+            modifiers: RankGameplayModifiers::default(),
             description: String::new(),
         };
         reg.ranks.insert(director.id.clone(), director);
@@ -583,6 +589,7 @@ mod tests {
                             scope_server_id: None,
                         }],
                         min_level_requirement: None,
+                        modifiers: RankGameplayModifiers::default(),
                         description: String::new(),
                     },
                     RankDefinition {
@@ -600,6 +607,7 @@ mod tests {
                             scope_server_id: None,
                         }],
                         min_level_requirement: None,
+                        modifiers: RankGameplayModifiers::default(),
                         description: String::new(),
                     },
                 ];
@@ -673,6 +681,7 @@ mod tests {
                         scope_server_id: None,
                     }],
                     min_level_requirement: None,
+                    modifiers: RankGameplayModifiers::default(),
                     description: String::new(),
                 };
                 let res = RankRegistry::from_definitions(vec![rank], vec![]);

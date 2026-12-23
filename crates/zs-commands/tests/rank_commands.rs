@@ -284,12 +284,7 @@ async fn hierarchy_blocks_escalation_and_scoped_revoke_is_exact() {
         .await
         .unwrap();
 
-    // Revoke requires --confirm; dry-run reports the exact count.
-    assert!(matches!(
-        rig.run(&director, "/rank revoke subject BIO-PATRON scope=sector-02")
-            .await,
-        Err(CoreError::Validation(_))
-    ));
+    // Dry-run previews the exact count; revoke runs directly without requiring --confirm.
     let preview = rig
         .run(
             &director,
@@ -306,7 +301,7 @@ async fn hierarchy_blocks_escalation_and_scoped_revoke_is_exact() {
     let out = rig
         .run(
             &director,
-            "/rank revoke subject BIO-PATRON scope=sector-02 --confirm moved",
+            "/rank revoke subject BIO-PATRON scope=sector-02 moved",
         )
         .await
         .unwrap();

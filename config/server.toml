@@ -35,3 +35,4 @@ anti_farm_window_secs = 60
 anti_farm_soft_cap_kills = 45
 intermission_secs = 15
 enable_hive_mind_adaptation = true
+enable_rank_gameplay_modifiers = true

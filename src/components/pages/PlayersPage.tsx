@@ -19,7 +19,6 @@ import type {
   RankDefinition,
   WorldStateResponse,
 } from '../../types/aegis';
-import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { Notice } from '../ui/Notice';
 
 interface PlayersPageProps {
@@ -34,13 +33,6 @@ interface PlayersPageProps {
 
 type SortKey = 'username' | 'status' | 'level' | 'xp' | 'kills' | 'last_seen';
 type StatusFilter = 'all' | 'online' | 'offline' | 'staff' | 'sanctioned';
-
-type PendingDialog =
-  | null
-  | { kind: 'kick'; username: string }
-  | { kind: 'tempban'; username: string }
-  | { kind: 'ban'; username: string }
-  | { kind: 'revoke_rank'; username: string; rankId: string; scopeServerId: string | null };
 
 export function PlayersPage({
   overview,
@@ -76,17 +68,16 @@ export function PlayersPage({
   const [rankScope, setRankScope] = useState('global');
   const [rankReason, setRankReason] = useState('');
 
-  // Quick non-destructive moderation
+  // Quick moderation (all optional reason, no confirmation popup)
   const [warnReason, setWarnReason] = useState('');
   const [muteDuration, setMuteDuration] = useState('1h');
   const [muteReason, setMuteReason] = useState('');
+  const [tempbanDuration, setTempbanDuration] = useState('1d');
+  const [actionReason, setActionReason] = useState('');
 
   // Progression form
   const [xpAmount, setXpAmount] = useState('250');
   const [targetLevel, setTargetLevel] = useState('5');
-
-  // Destructive confirmation dialog
-  const [pendingDialog, setPendingDialog] = useState<PendingDialog>(null);
 
   const onlineMap = useMemo(() => {
     const map = new Map<string, PlayerEntityState>();
@@ -212,25 +203,6 @@ export function PlayersPage({
       : `/rank grant ${username} ${rankId} ${dur} ${scope}`;
     await runCmd(cmd);
     setRankReason('');
-  }
-
-  async function handleConfirmDialog({ reason, duration }: { reason: string; duration: string }) {
-    if (!pendingDialog) return;
-    const dlg = pendingDialog;
-    setPendingDialog(null);
-    const cleanReason = sanitizeArg(reason) || 'Admin action';
-    const cleanDur = sanitizeArg(duration) || '1h';
-
-    if (dlg.kind === 'kick') {
-      await runCmd(`/kick ${dlg.username} ${cleanReason}`);
-    } else if (dlg.kind === 'tempban') {
-      await runCmd(`/tempban ${dlg.username} ${cleanDur} ${cleanReason}`);
-    } else if (dlg.kind === 'ban') {
-      await runCmd(`/ban ${dlg.username} ${cleanReason} --confirm`);
-    } else if (dlg.kind === 'revoke_rank') {
-      const scopeArg = dlg.scopeServerId ? `scope=${dlg.scopeServerId}` : 'scope=global';
-      await runCmd(`/rank revoke ${dlg.username} ${dlg.rankId} ${scopeArg} ${cleanReason}`);
-    }
   }
 
   const counts = useMemo(() => {
@@ -544,7 +516,7 @@ export function PlayersPage({
                   type="text"
                   value={warnReason}
                   onChange={(e) => setWarnReason(e.target.value)}
-                  placeholder="Warning reason..."
+                  placeholder="Reason (optional)"
                   className="flex-1 min-w-0 bg-[#0c0c0e] border border-[#2a2a33] focus:border-red-600 focus:outline-none px-2.5 py-1 text-[11.5px] text-zinc-100 rounded-[2px]"
                 />
                 <button
@@ -578,7 +550,7 @@ export function PlayersPage({
                   type="text"
                   value={muteReason}
                   onChange={(e) => setMuteReason(e.target.value)}
-                  placeholder="Mute reason..."
+                  placeholder="Reason (optional)"
                   className="flex-1 min-w-[120px] bg-[#0c0c0e] border border-[#2a2a33] focus:border-red-600 focus:outline-none px-2.5 py-1 text-[11.5px] text-zinc-100 rounded-[2px]"
                 />
                 <button
@@ -590,14 +562,35 @@ export function PlayersPage({
                 </button>
               </form>
 
-              {/* Destructive & lift buttons */}
+              {/* Direct action inputs (optional reason / tempban duration) */}
+              <div className="flex flex-wrap sm:flex-nowrap gap-1.5">
+                <input
+                  type="text"
+                  value={tempbanDuration}
+                  onChange={(e) => setTempbanDuration(e.target.value)}
+                  placeholder="1d"
+                  title="Tempban duration (e.g. 30m, 2h, 7d)"
+                  className="w-16 bg-[#0c0c0e] border border-[#2a2a33] focus:border-red-600 focus:outline-none px-2 py-1 text-[11.5px] font-mono text-zinc-100 rounded-[2px]"
+                />
+                <input
+                  type="text"
+                  value={actionReason}
+                  onChange={(e) => setActionReason(e.target.value)}
+                  placeholder="Kick / ban / revoke reason (optional)"
+                  className="flex-1 min-w-[140px] bg-[#0c0c0e] border border-[#2a2a33] focus:border-red-600 focus:outline-none px-2.5 py-1 text-[11.5px] text-zinc-100 rounded-[2px]"
+                />
+              </div>
+
+              {/* Direct action & lift buttons */}
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
                   disabled={cmdBusy}
-                  onClick={() =>
-                    setPendingDialog({ kind: 'kick', username: selectedPlayer.card.username })
-                  }
+                  onClick={() => {
+                    const reason = sanitizeArg(actionReason) || 'Admin action';
+                    setActionReason('');
+                    void runCmd(`/kick ${selectedPlayer.card.username} ${reason}`);
+                  }}
                   className="px-2.5 py-1 border border-red-900/70 bg-[#1a1314] hover:bg-red-950/60 text-[11px] text-red-300 rounded-[2px] cursor-pointer disabled:opacity-50"
                 >
                   Kick
@@ -605,9 +598,12 @@ export function PlayersPage({
                 <button
                   type="button"
                   disabled={cmdBusy}
-                  onClick={() =>
-                    setPendingDialog({ kind: 'tempban', username: selectedPlayer.card.username })
-                  }
+                  onClick={() => {
+                    const dur = sanitizeArg(tempbanDuration) || '1d';
+                    const reason = sanitizeArg(actionReason) || 'Admin action';
+                    setActionReason('');
+                    void runCmd(`/tempban ${selectedPlayer.card.username} ${dur} ${reason}`);
+                  }}
                   className="px-2.5 py-1 border border-red-900/70 bg-[#1a1314] hover:bg-red-950/60 text-[11px] text-red-300 rounded-[2px] cursor-pointer disabled:opacity-50"
                 >
                   Tempban
@@ -615,9 +611,11 @@ export function PlayersPage({
                 <button
                   type="button"
                   disabled={cmdBusy}
-                  onClick={() =>
-                    setPendingDialog({ kind: 'ban', username: selectedPlayer.card.username })
-                  }
+                  onClick={() => {
+                    const reason = sanitizeArg(actionReason) || 'Admin action';
+                    setActionReason('');
+                    void runCmd(`/ban ${selectedPlayer.card.username} ${reason}`);
+                  }}
                   className="px-2.5 py-1 bg-red-800 hover:bg-red-700 text-[11px] text-white font-medium rounded-[2px] cursor-pointer disabled:opacity-50"
                 >
                   Ban
@@ -684,14 +682,14 @@ export function PlayersPage({
                           <button
                             type="button"
                             disabled={cmdBusy}
-                            onClick={() =>
-                              setPendingDialog({
-                                kind: 'revoke_rank',
-                                username: selectedPlayer.card.username,
-                                rankId: a.rank_id,
-                                scopeServerId: a.scope_server_id,
-                              })
-                            }
+                            onClick={() => {
+                              const scopeArg = a.scope_server_id ? `scope=${a.scope_server_id}` : 'scope=global';
+                              const reason = sanitizeArg(actionReason) || 'Admin action';
+                              setActionReason('');
+                              void runCmd(
+                                `/rank revoke ${selectedPlayer.card.username} ${a.rank_id} ${scopeArg} ${reason}`,
+                              );
+                            }}
                             className="px-2 py-0.5 border border-red-900/70 hover:bg-red-800 hover:text-white text-[10.5px] text-red-300 rounded-[2px] cursor-pointer disabled:opacity-50"
                           >
                             Revoke
@@ -830,48 +828,6 @@ export function PlayersPage({
           </aside>
         )}
       </div>
-
-      {/* Confirmation dialog for destructive actions */}
-      <ConfirmDialog
-        open={pendingDialog !== null}
-        busy={cmdBusy}
-        title={
-          pendingDialog?.kind === 'kick'
-            ? `Kick ${pendingDialog.username}`
-            : pendingDialog?.kind === 'tempban'
-              ? `Temporarily ban ${pendingDialog.username}`
-              : pendingDialog?.kind === 'ban'
-                ? `Permanently ban ${pendingDialog.username}`
-                : pendingDialog?.kind === 'revoke_rank'
-                  ? `Revoke ${pendingDialog.rankId} from ${pendingDialog.username}`
-                  : ''
-        }
-        description={
-          pendingDialog?.kind === 'kick'
-            ? 'Disconnects this player from the server immediately. Action is logged in the command audit trail.'
-            : pendingDialog?.kind === 'tempban'
-              ? 'Bans this player for the specified duration (e.g. 30m, 2h, 7d) and disconnects them.'
-              : pendingDialog?.kind === 'ban'
-                ? 'Permanently bans this account from joining the server until lifted by staff.'
-                : pendingDialog?.kind === 'revoke_rank'
-                  ? `Removes rank ${pendingDialog.rankId} (scope: ${pendingDialog.scopeServerId || 'global'}). Permissions will be recomputed immediately.`
-                  : ''
-        }
-        confirmLabel={
-          pendingDialog?.kind === 'kick'
-            ? 'Kick Player'
-            : pendingDialog?.kind === 'tempban'
-              ? 'Apply Tempban'
-              : pendingDialog?.kind === 'ban'
-                ? 'Confirm Permanent Ban'
-                : 'Revoke Rank'
-        }
-        requireReason={pendingDialog?.kind === 'ban' || pendingDialog?.kind === 'tempban' || pendingDialog?.kind === 'kick'}
-        showDuration={pendingDialog?.kind === 'tempban'}
-        defaultDuration="1d"
-        onCancel={() => setPendingDialog(null)}
-        onConfirm={(vals) => void handleConfirmDialog(vals)}
-      />
     </div>
   );
 }

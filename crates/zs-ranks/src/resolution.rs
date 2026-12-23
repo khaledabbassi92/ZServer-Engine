@@ -13,9 +13,13 @@ use crate::firewall::is_staff_restricted_permission;
 use crate::models::PlayerRankAssignment;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
-use zs_core::{AccountId, AuthorityTier, PermissionEffect};
+use zs_core::{
+    AccountId, AuthorityTier, EffectiveLoadoutStats, PermissionEffect, BASE_PLAYER_MAX_HP,
+    DEFAULT_STARTING_WEAPON, MAX_RANK_DAMAGE_RESISTANCE, MAX_RANK_HP_BONUS, MAX_RANK_MOVE_SPEED,
+    MIN_RANK_MOVE_SPEED,
+};
 
 /// Cap on distinct inheritance chains reported per rank, guarding against pathological DAGs.
 const MAX_CHAINS_PER_RANK: usize = 8;
@@ -421,6 +425,101 @@ impl RankRegistry {
             considered,
             ignored,
             summary,
+        }
+    }
+
+    /// Resolves effective gameplay loadout stats from active PlayerIdentity ranks and unlocked
+    /// synergies using a highest-rank-wins (`max`) policy for numeric stats and a union for
+    /// granted weapons. Staff authority roles are ALWAYS excluded.
+    pub fn resolve_gameplay_loadout(
+        &self,
+        assignments: &[PlayerRankAssignment],
+        now: DateTime<Utc>,
+        server_id: &str,
+    ) -> EffectiveLoadoutStats {
+        let report = self.resolve_authority(AccountId::nil(), assignments, now, server_id);
+        let mut active_player_ids: HashSet<&str> = HashSet::new();
+
+        let mut max_hp_bonus: f32 = 0.0;
+        let mut damage_resistance: f32 = 0.0;
+        let mut move_speed_multiplier: f32 = 1.0;
+        let mut starting_weapon: Option<(i32, &str, String)> = None;
+        let mut granted_weapons: BTreeSet<String> = BTreeSet::new();
+        let mut source_ranks: Vec<String> = Vec::new();
+
+        // `report.resolved` is sorted highest priority first.
+        for r in &report.resolved {
+            // Hard runtime exclusion: Staff roles never grant combat stats or weapons.
+            if r.authority_tier != AuthorityTier::PlayerIdentity {
+                continue;
+            }
+            active_player_ids.insert(r.rank_id.as_str());
+            let Some(def) = self.ranks.get(&r.rank_id) else {
+                continue;
+            };
+            let m = &def.modifiers;
+            if m.is_neutral() {
+                continue;
+            }
+            source_ranks.push(def.id.clone());
+            max_hp_bonus = max_hp_bonus.max(m.max_hp_bonus);
+            damage_resistance = damage_resistance.max(m.damage_resistance);
+            move_speed_multiplier = move_speed_multiplier.max(m.move_speed_multiplier);
+            for w in &m.granted_weapons {
+                granted_weapons.insert(w.clone());
+            }
+            if let Some(sw) = &m.starting_weapon {
+                let replace = match starting_weapon {
+                    None => true,
+                    Some((prio, prev_id, _)) => {
+                        def.priority > prio || (def.priority == prio && def.id.as_str() < prev_id)
+                    }
+                };
+                if replace {
+                    starting_weapon = Some((def.priority, def.id.as_str(), sw.clone()));
+                }
+            }
+        }
+
+        // Apply unlocked synergies built solely from active PlayerIdentity ranks.
+        let mut synergy_starting_weapon: Option<String> = None;
+        for syn in &self.synergies {
+            let unlocked = !syn.required_ranks.is_empty()
+                && syn
+                    .required_ranks
+                    .iter()
+                    .all(|req| active_player_ids.contains(req.as_str()));
+            if !unlocked || syn.modifiers.is_neutral() {
+                continue;
+            }
+            let m = &syn.modifiers;
+            source_ranks.push(syn.id.clone());
+            max_hp_bonus = max_hp_bonus.max(m.max_hp_bonus);
+            damage_resistance = damage_resistance.max(m.damage_resistance);
+            move_speed_multiplier = move_speed_multiplier.max(m.move_speed_multiplier);
+            for w in &m.granted_weapons {
+                granted_weapons.insert(w.clone());
+            }
+            if let Some(sw) = &m.starting_weapon {
+                synergy_starting_weapon = Some(sw.clone());
+            }
+        }
+
+        let clamped_bonus = max_hp_bonus.clamp(0.0, MAX_RANK_HP_BONUS);
+        let clamped_res = damage_resistance.clamp(0.0, MAX_RANK_DAMAGE_RESISTANCE);
+        let clamped_speed = move_speed_multiplier.clamp(MIN_RANK_MOVE_SPEED, MAX_RANK_MOVE_SPEED);
+        let chosen_weapon = synergy_starting_weapon
+            .or_else(|| starting_weapon.map(|(_, _, w)| w))
+            .unwrap_or_else(|| DEFAULT_STARTING_WEAPON.to_string());
+
+        EffectiveLoadoutStats {
+            max_hp: (BASE_PLAYER_MAX_HP + clamped_bonus).round(),
+            max_hp_bonus: clamped_bonus,
+            damage_resistance: clamped_res,
+            move_speed_multiplier: clamped_speed,
+            starting_weapon: chosen_weapon,
+            granted_weapons: granted_weapons.into_iter().collect(),
+            source_ranks,
         }
     }
 

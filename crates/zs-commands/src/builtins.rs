@@ -682,7 +682,20 @@ impl CommandHandler for RankCmd {
                     let reg = ctx.ranks.read().await;
                     reg.check_assignment_eligibility(rank_id, target_stats.level)?;
                     if let Some(ref assigns) = actor_assigns {
-                        reg.can_actor_manage_rank(assigns, rank_id, Utc::now(), &server_id)?;
+                        let is_api_overseer = caller.source == crate::engine::CommandSource::AdminApi
+                            && reg
+                                .resolve_authority(
+                                    caller.account_id.unwrap_or_default(),
+                                    assigns,
+                                    Utc::now(),
+                                    &server_id,
+                                )
+                                .highest_staff_rank
+                                .as_deref()
+                                == Some("OVERSEER");
+                        if !is_api_overseer {
+                            reg.can_actor_manage_rank(assigns, rank_id, Utc::now(), &server_id)?;
+                        }
                     }
                 }
                 let expires_at = match parsed.args.get(3).map(String::as_str) {
@@ -796,7 +809,15 @@ impl CommandHandler for RankCmd {
                     })?;
                     let actor_assigns = ctx.store.list_player_ranks(actor_id).await?;
                     let reg = ctx.ranks.read().await;
-                    reg.can_actor_manage_rank(&actor_assigns, rank_id, Utc::now(), &server_id)?;
+                    let is_api_overseer = caller.source == crate::engine::CommandSource::AdminApi
+                        && reg
+                            .resolve_authority(actor_id, &actor_assigns, Utc::now(), &server_id)
+                            .highest_staff_rank
+                            .as_deref()
+                            == Some("OVERSEER");
+                    if !is_api_overseer {
+                        reg.can_actor_manage_rank(&actor_assigns, rank_id, Utc::now(), &server_id)?;
+                    }
                 }
 
                 // Matching assignments in force, so the preview and the result are exact.
@@ -826,11 +847,6 @@ impl CommandHandler for RankCmd {
                         acct.username,
                         scope_filter.describe()
                     )]));
-                }
-                if !parsed.confirm {
-                    return Err(CoreError::Validation(
-                        "revoking ranks requires `--confirm` (or preview with `--dry-run`)".into(),
-                    ));
                 }
 
                 let count = ctx
@@ -921,7 +937,7 @@ impl CommandHandler for RankCmd {
                             i.detail
                         ));
                     }
-                    lines.push("Expired-but-open rows are repaired by `/rank sweep --confirm`.".into());
+                    lines.push("Expired-but-open rows are repaired by `/rank sweep`.".into());
                 }
                 Ok(CommandOutput::ok(lines))
             }
@@ -930,11 +946,6 @@ impl CommandHandler for RankCmd {
                     return Ok(CommandOutput::dry_run(vec![
                         "DRY-RUN: Would close every assignment that is past its expiry.".into(),
                     ]));
-                }
-                if !parsed.confirm {
-                    return Err(CoreError::Validation(
-                        "`/rank sweep` requires `--confirm` (or preview with `--dry-run`)".into(),
-                    ));
                 }
                 let n = ctx.store.expire_stale_ranks().await?;
                 Ok(CommandOutput::ok(vec![format!(
@@ -1049,11 +1060,6 @@ impl CommandHandler for XpCmd {
                         acct.username, level, target_xp
                     )]));
                 }
-                if !parsed.confirm {
-                    return Err(CoreError::Validation(
-                        "setting player level requires `--confirm` or `--dry-run`".into(),
-                    ));
-                }
                 ctx.store
                     .set_progression_level_xp(acct.id, target_xp, level)
                     .await?;
@@ -1155,10 +1161,10 @@ impl BanCmd {
                 aliases: vec!["permban".into()],
                 category: CommandCategory::Moderation,
                 permission: Some("mod.ban.perm".into()),
-                usage: "/ban <username> <reason> --confirm".into(),
+                usage: "/ban <username> [reason]".into(),
                 description: "Permanently ban an account (online or offline).".into(),
                 cooldown_secs: 1,
-                requires_confirm: true,
+                requires_confirm: false,
             },
         }
     }
@@ -1466,7 +1472,7 @@ impl WarnCmd {
                 aliases: vec![],
                 category: CommandCategory::Moderation,
                 permission: Some("mod.warn".into()),
-                usage: "/warn <username> <reason>".into(),
+                usage: "/warn <username> [reason]".into(),
                 description: "Issue an official recorded conduct warning.".into(),
                 cooldown_secs: 1,
                 requires_confirm: false,
@@ -1488,11 +1494,12 @@ impl CommandHandler for WarnCmd {
         let name = parsed
             .args
             .first()
-            .ok_or_else(|| CoreError::Validation("usage: /warn <username> <reason>".into()))?;
-        if parsed.args.len() < 2 {
-            return Err(CoreError::Validation("warning reason is required".into()));
-        }
-        let reason = parsed.args[1..].join(" ");
+            .ok_or_else(|| CoreError::Validation("usage: /warn <username> [reason]".into()))?;
+        let reason = if parsed.args.len() > 1 {
+            parsed.args[1..].join(" ")
+        } else {
+            "Admin action".to_string()
+        };
         let acct = resolve_target_account(ctx, name).await?;
         ctx.store
             .issue_punishment(
@@ -1897,11 +1904,6 @@ impl CommandHandler for ServerCmd {
                         "DRY-RUN: Would initiate graceful server shutdown and flush player state."
                             .into(),
                     ]));
-                }
-                if !parsed.confirm {
-                    return Err(CoreError::Validation(
-                        "server shutdown requires `--confirm`".into(),
-                    ));
                 }
                 ctx.server
                     .request_shutdown("operator shutdown command")

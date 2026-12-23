@@ -355,6 +355,7 @@ async fn evaluate_rank_handler(
         .map(|r| r.id.clone())
         .collect();
     let staff_restricted = is_staff_restricted_permission(&body.permission_node);
+    let effective_loadout = reg.resolve_gameplay_loadout(&assignments, now, target_server);
 
     Json(serde_json::json!({
         "username": acct.username,
@@ -363,6 +364,7 @@ async fn evaluate_rank_handler(
         "allowed": allowed,
         "staff_restricted": staff_restricted,
         "active_ranks": active_ranks,
+        "effective_loadout": effective_loadout,
     }))
     .into_response()
 }

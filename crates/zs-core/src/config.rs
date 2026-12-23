@@ -102,6 +102,10 @@ pub struct NetworkConfig {
     pub rate_limit_burst: f64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameplayConfig {
     pub difficulty: DifficultyPreset,
@@ -117,6 +121,10 @@ pub struct GameplayConfig {
     pub anti_farm_soft_cap_kills: u32,
     pub intermission_secs: u32,
     pub enable_hive_mind_adaptation: bool,
+    /// When enabled, PlayerIdentity ranks and synergies apply their configured gameplay modifiers.
+    /// Staff authority roles are always excluded regardless of this setting.
+    #[serde(default = "default_true")]
+    pub enable_rank_gameplay_modifiers: bool,
 }
 
 impl Default for GameplayConfig {
@@ -135,6 +143,7 @@ impl Default for GameplayConfig {
             anti_farm_soft_cap_kills: 45,
             intermission_secs: 15,
             enable_hive_mind_adaptation: true,
+            enable_rank_gameplay_modifiers: true,
         }
     }
 }

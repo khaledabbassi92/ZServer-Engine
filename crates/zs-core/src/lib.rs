@@ -10,8 +10,10 @@ pub use config::{
     ServerConfig,
 };
 pub use content::{
-    ContentPack, MutationDefinition, RankDefinition, RankSynergyDefinition, WaveEventDefinition,
-    WeaponDefinition, ZombieArchetypeDef, ZombieTacticalRole,
+    ContentPack, EffectiveLoadoutStats, MutationDefinition, RankDefinition,
+    RankGameplayModifiers, RankSynergyDefinition, WaveEventDefinition, WeaponDefinition,
+    ZombieArchetypeDef, ZombieTacticalRole, BASE_PLAYER_MAX_HP, DEFAULT_STARTING_WEAPON,
+    MAX_RANK_DAMAGE_RESISTANCE, MAX_RANK_HP_BONUS, MAX_RANK_MOVE_SPEED, MIN_RANK_MOVE_SPEED,
 };
 pub use error::{CoreError, CoreResult};
 pub use security::{

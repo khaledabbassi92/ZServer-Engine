@@ -13,9 +13,11 @@ pub fn is_staff_restricted_permission(node: &str) -> bool {
         .any(|prefix| normalized.starts_with(prefix))
 }
 
-/// Enforces the Privilege Firewall:
-/// PlayerIdentity ranks (supporters, veterans, seasonal badges) can NEVER hold
-/// or grant administrative, moderation, or server-infrastructure permissions.
+/// Enforces the Privilege Firewall in both directions:
+/// 1. PlayerIdentity ranks (supporters, veterans, seasonal badges) can NEVER hold
+///    or grant administrative, moderation, or server-infrastructure permissions.
+/// 2. Staff authority roles can NEVER carry gameplay/combat modifiers (HP, speed,
+///    damage resistance, or weapon grants).
 pub fn validate_rank_firewall(rank: &RankDefinition) -> CoreResult<()> {
     if rank.authority_tier == AuthorityTier::PlayerIdentity {
         for rule in &rank.permissions {
@@ -27,6 +29,11 @@ pub fn validate_rank_firewall(rank: &RankDefinition) -> CoreResult<()> {
                 )));
             }
         }
+    } else if !rank.modifiers.is_neutral() {
+        return Err(CoreError::SecurityViolation(format!(
+            "Privilege Firewall blocked gameplay modifiers on Staff role `{}`",
+            rank.id
+        )));
     }
     Ok(())
 }
@@ -34,7 +41,7 @@ pub fn validate_rank_firewall(rank: &RankDefinition) -> CoreResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zs_core::content::RankPermissionRule;
+    use zs_core::content::{RankGameplayModifiers, RankPermissionRule};
 
     #[test]
     fn firewall_blocks_admin_node_on_player_rank() {
@@ -53,8 +60,35 @@ mod tests {
                 scope_server_id: None,
             }],
             min_level_requirement: None,
+            modifiers: RankGameplayModifiers::default(),
             description: String::new(),
         };
         assert!(validate_rank_firewall(&rank).is_err());
+    }
+
+    #[test]
+    fn firewall_blocks_gameplay_modifiers_on_staff_role() {
+        let staff = RankDefinition {
+            id: "OVERSEER".into(),
+            display_name: "Overseer".into(),
+            short_tag: "[OV]".into(),
+            color_hex: "#EF4444".into(),
+            badge: "overseer-eye".into(),
+            authority_tier: AuthorityTier::Staff,
+            priority: 1000,
+            inherits_from: vec![],
+            permissions: vec![RankPermissionRule {
+                node: "*".into(),
+                effect: PermissionEffect::Allow,
+                scope_server_id: None,
+            }],
+            min_level_requirement: None,
+            modifiers: RankGameplayModifiers {
+                max_hp_bonus: 50.0,
+                ..Default::default()
+            },
+            description: String::new(),
+        };
+        assert!(validate_rank_firewall(&staff).is_err());
     }
 }

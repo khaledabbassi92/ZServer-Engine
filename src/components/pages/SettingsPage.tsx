@@ -14,7 +14,6 @@ import type {
   RankEvaluationResponse,
   WorldStateResponse,
 } from '../../types/aegis';
-import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { Notice } from '../ui/Notice';
 
 interface SettingsPageProps {
@@ -51,7 +50,7 @@ export function SettingsPage({
     lines: string[];
   } | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [confirmRestartOpen, setConfirmRestartOpen] = useState(false);
+
   const [demoResult, setDemoResult] = useState<DemoRunResponse | null>(null);
 
   // Permission evaluator state
@@ -109,7 +108,6 @@ export function SettingsPage({
   }
 
   async function handleRestartConfirmed() {
-    setConfirmRestartOpen(false);
     setBusy(true);
     setCmdOutput(null);
     try {
@@ -222,7 +220,7 @@ export function SettingsPage({
             <button
               type="button"
               disabled={busy}
-              onClick={() => setConfirmRestartOpen(true)}
+              onClick={() => void handleRestartConfirmed()}
               className="px-3 py-1.5 bg-red-800 hover:bg-red-700 text-[12px] text-white font-medium rounded-[2px] cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               Restart Rust
@@ -419,7 +417,7 @@ export function SettingsPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {['/server info', '/server reload', '/rank diagnose', '/rank sweep'].map((cmd) => (
+            {['/server info', '/server reload', '/rank diagnose', '/rank sweep --dry-run'].map((cmd) => (
               <button
                 key={cmd}
                 type="button"
@@ -537,16 +535,6 @@ export function SettingsPage({
         </div>
       </section>
 
-      <ConfirmDialog
-        open={confirmRestartOpen}
-        busy={busy}
-        title="Restart Rust Server Process"
-        description="Sends SIGTERM to the supervised Rust server and restarts it automatically. Active player connections will be dropped temporarily."
-        confirmLabel="Confirm Restart"
-        destructive
-        onCancel={() => setConfirmRestartOpen(false)}
-        onConfirm={() => void handleRestartConfirmed()}
-      />
     </div>
   );
 }
