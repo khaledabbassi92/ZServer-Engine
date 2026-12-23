@@ -340,7 +340,7 @@ proptest! {
 }
 
 #[test]
-fn gameplay_loadout_excludes_staff_and_uses_highest_rank_wins() {
+fn gameplay_loadout_adds_tactical_support_and_synergy_hp_without_staff_modifiers() {
     let reg = real_registry();
     let now = Utc::now();
 
@@ -353,13 +353,19 @@ fn gameplay_loadout_excludes_staff_and_uses_highest_rank_wins() {
     assert!(staff_only.granted_weapons.is_empty());
     assert!(staff_only.source_ranks.is_empty());
 
-    // Combining HAZMAT-VETERAN + BIO-PATRON triggers CONTAGION-SPECIALIST synergy (highest-rank-wins).
+    // Each branch contributes its strongest rank once; inherited ranks in that branch do not stack.
+    let tactical_only = reg.resolve_gameplay_loadout(&[assign("BLACKWATCH-APEX")], now, SERVER);
+    assert_eq!(tactical_only.max_hp, 150.0);
+    let support_only = reg.resolve_gameplay_loadout(&[assign("OMEGA-SPONSOR")], now, SERVER);
+    assert_eq!(support_only.max_hp, 125.0);
+
+    // Tactical + Support + Contagion synergy all contribute independently.
     let combined = reg.resolve_gameplay_loadout(
         &[assign("HAZMAT-VETERAN"), assign("BIO-PATRON"), assign("WATCH-OFFICER")],
         now,
         SERVER,
     );
-    assert_eq!(combined.max_hp, 135.0);
+    assert_eq!(combined.max_hp, 175.0);
     assert!((combined.damage_resistance - 0.12).abs() < 1e-5);
     assert!((combined.move_speed_multiplier - 1.06).abs() < 1e-5);
     assert!(combined.granted_weapons.contains(&"M9_SIDEARM".to_string()));
@@ -367,12 +373,12 @@ fn gameplay_loadout_excludes_staff_and_uses_highest_rank_wins() {
     assert!(combined.source_ranks.contains(&"CONTAGION-SPECIALIST".to_string()));
     assert!(!combined.source_ranks.contains(&"WATCH-OFFICER".to_string()));
 
-    // Top synergy VANGUARD-CLASSIFIED unlocks FRAG_LAUNCHER starting weapon and 160 HP.
+    // Tactical branch's strongest rank + Vanguard synergy; same-branch inherited ranks do not stack.
     let apex = reg.resolve_gameplay_loadout(
         &[assign("BLACKWATCH-APEX"), assign("SECTOR-ZERO-SURVIVOR")],
         now,
         SERVER,
     );
-    assert_eq!(apex.max_hp, 160.0);
+    assert_eq!(apex.max_hp, 210.0);
     assert_eq!(apex.starting_weapon, "FRAG_LAUNCHER");
 }
