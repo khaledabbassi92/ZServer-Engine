@@ -1,4 +1,3 @@
-```bat
 @echo off
 setlocal EnableExtensions
 
@@ -178,4 +177,3 @@ exit /b 0
 echo.
 pause
 exit /b 1
-```

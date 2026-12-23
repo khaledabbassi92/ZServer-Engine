@@ -2137,9 +2137,9 @@ impl PlatformStore for SqliteStore {
                 quantity: r.get::<i64, _>("quantity") as u32,
                 price_cash: r.get("price_cash"),
                 created_at: parse_dt(r.get("created_at"))?,
-                sold_at: sold_s.map(parse_dt).transpose()?,
-                buyer_account_id: buyer_s.map(parse_uuid).transpose()?,
-                cancelled_at: cancel_s.map(parse_dt).transpose()?,
+                sold_at: sold_s.as_deref().map(parse_dt).transpose()?,
+                buyer_account_id: buyer_s.as_deref().map(parse_uuid).transpose()?,
+                cancelled_at: cancel_s.as_deref().map(parse_dt).transpose()?,
             });
         }
         Ok(out)
@@ -2424,11 +2424,11 @@ impl PlatformStore for SqliteStore {
                 to_account_id: parse_uuid(r.get("to_account_id"))?,
                 offered_cash: r.get("offered_cash"),
                 requested_cash: r.get("requested_cash"),
-                offered_item_instance_id: off_s.map(parse_uuid).transpose()?,
-                requested_item_instance_id: req_s.map(parse_uuid).transpose()?,
+                offered_item_instance_id: off_s.as_deref().map(parse_uuid).transpose()?,
+                requested_item_instance_id: req_s.as_deref().map(parse_uuid).transpose()?,
                 status: r.get("status"),
                 created_at: parse_dt(r.get("created_at"))?,
-                resolved_at: res_s.map(parse_dt).transpose()?,
+                resolved_at: res_s.as_deref().map(parse_dt).transpose()?,
             });
         }
         Ok(out)
@@ -2463,10 +2463,12 @@ impl PlatformStore for SqliteStore {
         let requested_cash: i64 = r.get("requested_cash");
         let off_item = r
             .get::<Option<String>, _>("offered_item_instance_id")
+            .as_deref()
             .map(parse_uuid)
             .transpose()?;
         let req_item = r
             .get::<Option<String>, _>("requested_item_instance_id")
+            .as_deref()
             .map(parse_uuid)
             .transpose()?;
         let created_at = parse_dt(r.get("created_at"))?;
@@ -2944,7 +2946,7 @@ async fn sqlite_add_item_tx(
                 .await
                 .map_err(map_err)?;
             return Ok(PlayerItem {
-                instance_id: parse_uuid(inst_str)?,
+                instance_id: parse_uuid(&inst_str)?,
                 account_id,
                 item_id: item_id.to_string(),
                 quantity: new_qty as u32,
