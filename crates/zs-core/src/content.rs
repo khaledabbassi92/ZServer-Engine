@@ -18,6 +18,7 @@ fn default_allow() -> PermissionEffect {
 
 pub const BASE_PLAYER_MAX_HP: f32 = 100.0;
 pub const MAX_RANK_HP_BONUS: f32 = 100.0;
+pub const MAX_TOTAL_PLAYER_HP_BONUS: f32 = 200.0;
 pub const MAX_RANK_DAMAGE_RESISTANCE: f32 = 0.45;
 pub const MIN_RANK_MOVE_SPEED: f32 = 0.5;
 pub const MAX_RANK_MOVE_SPEED: f32 = 1.25;
@@ -112,6 +113,10 @@ pub struct RankDefinition {
     pub permissions: Vec<RankPermissionRule>,
     #[serde(default)]
     pub min_level_requirement: Option<u32>,
+    /// Gameplay-stat branch used to combine the strongest rank from each independent branch.
+    /// Ranks in the same branch do not stack with their inherited parents.
+    #[serde(default)]
+    pub modifier_group: Option<String>,
     #[serde(default)]
     pub modifiers: RankGameplayModifiers,
     #[serde(default)]
