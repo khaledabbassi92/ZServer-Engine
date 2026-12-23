@@ -1235,7 +1235,7 @@ impl GameServerHost {
                                 } else {
                                     CurrencySource::KillDrop
                                 };
-                                let updated_wallet = self
+                                let applied = self
                                     .store
                                     .adjust_currency(
                                         hit_outcome.event_id,
@@ -1246,7 +1246,19 @@ impl GameServerHost {
                                         cash,
                                     )
                                     .await
-                                    .ok();
+                                    .unwrap_or(false);
+                                let updated_wallet = if applied {
+                                    self.store
+                                        .get_wallet(
+                                            account_id,
+                                            sector_cfg.base_stash_slots,
+                                            sector_cfg.starting_banked_cash,
+                                        )
+                                        .await
+                                        .ok()
+                                } else {
+                                    None
+                                };
 
                                 let dropped = {
                                     let content = self.content.read().await;
@@ -1850,7 +1862,7 @@ impl GameServerHost {
         };
         let cash = ((base_cash as f32) * sector_cfg.loot_multiplier.max(0.1)).round() as i64;
 
-        let wallet = self
+        let _applied = self
             .store
             .adjust_currency(
                 event_id,
@@ -1859,6 +1871,14 @@ impl GameServerHost {
                 CurrencySource::SupplyCrate,
                 0,
                 cash,
+            )
+            .await?;
+        let wallet = self
+            .store
+            .get_wallet(
+                account_id,
+                sector_cfg.base_stash_slots,
+                sector_cfg.starting_banked_cash,
             )
             .await?;
 

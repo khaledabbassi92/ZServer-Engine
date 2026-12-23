@@ -3209,7 +3209,7 @@ impl CommandHandler for EconomyCmd {
                     }
                 };
                 let target = resolve_target_account(ctx, username).await?;
-                let updated = ctx
+                let applied = ctx
                     .store
                     .adjust_currency(
                         uuid::Uuid::now_v7(),
@@ -3218,6 +3218,18 @@ impl CommandHandler for EconomyCmd {
                         CurrencySource::AdminGrant,
                         d_banked,
                         d_carried,
+                    )
+                    .await?;
+                if !applied {
+                    return Err(CoreError::Conflict("currency adjustment was not applied".into()));
+                }
+                let sector = ctx.server.sector_config().await;
+                let updated = ctx
+                    .store
+                    .get_wallet(
+                        target.id,
+                        sector.base_stash_slots,
+                        sector.starting_banked_cash,
                     )
                     .await?;
                 Ok(CommandOutput::ok(vec![format!(

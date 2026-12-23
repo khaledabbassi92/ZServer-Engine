@@ -78,10 +78,13 @@ export interface ItemDefinition {
   id: string;
   display_name: string;
   category: string;
+  weapon_id?: string | null;
+  buy_price: number;
+  sell_price: number;
   min_sector_tier: number;
-  base_price: number;
   max_stack: number;
   max_durability: number;
+  loot_weight: number;
   description?: string;
 }
 
@@ -135,8 +138,10 @@ export interface MarketListing {
   item_id: string;
   quantity: number;
   price_cash: number;
-  status: string;
   created_at: string;
+  sold_at: string | null;
+  buyer_account_id: string | null;
+  cancelled_at: string | null;
 }
 
 export interface AdminEconomyResponse {
