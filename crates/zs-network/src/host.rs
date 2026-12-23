@@ -1887,7 +1887,7 @@ impl GameServerHost {
             .read()
             .await
             .get(&account_id)
-            .map(|s| s.bag_slots)
+            .map(|s| s.loadout.bag_slots)
             .unwrap_or(sector_cfg.base_bag_slots);
 
         let dropped = {
