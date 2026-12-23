@@ -32,7 +32,7 @@ fn default_one() -> f32 {
 /// Staff authority roles are strictly forbidden from carrying non-neutral modifiers.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RankGameplayModifiers {
-    /// Additional max HP added on top of `BASE_PLAYER_MAX_HP` (highest-rank-wins).
+    /// Additional max HP contribution; rank grouping and synergy stacking are resolved centrally.
     #[serde(default)]
     pub max_hp_bonus: f32,
     /// Incoming damage reduction factor in `0.0..=MAX_RANK_DAMAGE_RESISTANCE` (highest-rank-wins).
