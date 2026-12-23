@@ -1,0 +1,356 @@
+# Aegis Quarantine // Item, Gear, Mod, Consumable, Keycard & Salvage Catalog
+# Loaded automatically by `zs-core::ContentPack`.
+
+# --- Weapons (linked to config/content/weapons.toml) ---
+[[items]]
+id = "M9_SIDEARM"
+display_name = "M9 Tactical Sidearm"
+category = "weapon"
+weapon_id = "M9_SIDEARM"
+buy_price = 180
+sell_price = 75
+max_stack = 1
+max_durability = 100
+loot_weight = 0
+min_sector_tier = 1
+description = "Reliable backup sidearm issued to field operators."
+
+[[items]]
+id = "MK18_CARBINE"
+display_name = "MK18 Containment Carbine"
+category = "weapon"
+weapon_id = "MK18_CARBINE"
+buy_price = 550
+sell_price = 240
+max_stack = 1
+max_durability = 120
+loot_weight = 0
+min_sector_tier = 1
+description = "Balanced automatic rifle for open-sector sweeps."
+
+[[items]]
+id = "M24_MARKSMAN"
+display_name = "M24 Recon Rifle"
+category = "weapon"
+weapon_id = "M24_MARKSMAN"
+buy_price = 1450
+sell_price = 650
+max_stack = 1
+max_durability = 100
+loot_weight = 4
+min_sector_tier = 2
+description = "High-velocity marksman rifle built for precision eliminations."
+
+[[items]]
+id = "FRAG_LAUNCHER"
+display_name = "M320 Breacher Launcher"
+category = "weapon"
+weapon_id = "FRAG_LAUNCHER"
+buy_price = 3200
+sell_price = 1450
+max_stack = 1
+max_durability = 90
+loot_weight = 1
+min_sector_tier = 4
+description = "Heavy explosive launcher cleared for Red Zone containment."
+
+[[items]]
+id = "COMBAT_KNIFE"
+display_name = "K-Bar Containment Blade"
+category = "weapon"
+weapon_id = "COMBAT_KNIFE"
+buy_price = 120
+sell_price = 45
+max_stack = 1
+max_durability = 150
+loot_weight = 0
+min_sector_tier = 1
+description = "Last-resort melee blade."
+
+# --- Armor Vests ---
+[[items]]
+id = "LIGHT_VEST"
+display_name = "Kevlar Patrol Vest"
+category = "armor"
+buy_price = 400
+sell_price = 180
+max_stack = 1
+max_durability = 80
+loot_weight = 10
+min_sector_tier = 1
+description = "Lightweight ballistic plating (+15 HP, 8% damage resistance)."
+[items.modifiers]
+max_hp_bonus = 15.0
+damage_resistance = 0.08
+
+[[items]]
+id = "HAZMAT_PLATE"
+display_name = "Hazmat Ceramic Carrier"
+category = "armor"
+buy_price = 1250
+sell_price = 560
+max_stack = 1
+max_durability = 120
+loot_weight = 5
+min_sector_tier = 2
+description = "Sealed plate carrier (+35 HP, 16% damage resistance)."
+[items.modifiers]
+max_hp_bonus = 35.0
+damage_resistance = 0.16
+
+[[items]]
+id = "AEGIS_JUGGERNAUT"
+display_name = "Aegis Red-Zone Rig"
+category = "armor"
+buy_price = 2900
+sell_price = 1300
+max_stack = 1
+max_durability = 160
+loot_weight = 2
+min_sector_tier = 3
+description = "Composite containment rig (+60 HP, 25% damage resistance, -3% move speed)."
+[items.modifiers]
+max_hp_bonus = 60.0
+damage_resistance = 0.25
+move_speed_multiplier = 0.97
+
+# --- Backpacks ---
+[[items]]
+id = "FIELD_PACK"
+display_name = "Field Satchel (+4 bag slots)"
+category = "backpack"
+buy_price = 350
+sell_price = 150
+max_stack = 1
+max_durability = 100
+loot_weight = 9
+min_sector_tier = 1
+description = "Expands carried loot capacity by 4 slots."
+[items.modifiers]
+bag_slots_bonus = 4
+
+[[items]]
+id = "TACTICAL_PACK"
+display_name = "Tactical Ruck (+8 bag slots)"
+category = "backpack"
+buy_price = 1100
+sell_price = 480
+max_stack = 1
+max_durability = 120
+loot_weight = 4
+min_sector_tier = 2
+description = "Heavy sector extraction pack (+8 bag slots)."
+[items.modifiers]
+bag_slots_bonus = 8
+
+[[items]]
+id = "BLACKSITE_PACK"
+display_name = "Blacksite Mule Frame (+14 bag slots)"
+category = "backpack"
+buy_price = 2600
+sell_price = 1150
+max_stack = 1
+max_durability = 140
+loot_weight = 1
+min_sector_tier = 3
+description = "High-capacity haul frame (+14 bag slots)."
+[items.modifiers]
+bag_slots_bonus = 14
+
+# --- Weapon Mods ---
+[[items]]
+id = "AP_AMMO"
+display_name = "Armor-Piercing Mag"
+category = "weapon_mod"
+buy_price = 650
+sell_price = 280
+max_stack = 1
+max_durability = 100
+loot_weight = 6
+min_sector_tier = 2
+description = "Boosts weapon damage by 18%."
+[items.modifiers]
+weapon_damage_multiplier = 1.18
+
+[[items]]
+id = "SUPPRESSOR"
+display_name = "Tactical Suppressor"
+category = "weapon_mod"
+buy_price = 480
+sell_price = 210
+max_stack = 1
+max_durability = 100
+loot_weight = 7
+min_sector_tier = 1
+description = "Light muzzle attachment improving handling (+4% move speed)."
+[items.modifiers]
+move_speed_multiplier = 1.04
+
+[[items]]
+id = "HOLO_SCOPE"
+display_name = "Holographic Optic"
+category = "weapon_mod"
+buy_price = 520
+sell_price = 230
+max_stack = 1
+max_durability = 100
+loot_weight = 7
+min_sector_tier = 1
+description = "Crisp target acquisition (+8% weapon damage)."
+[items.modifiers]
+weapon_damage_multiplier = 1.08
+
+[[items]]
+id = "EXT_MAG"
+display_name = "Extended Drum Mag"
+category = "weapon_mod"
+buy_price = 780
+sell_price = 340
+max_stack = 1
+max_durability = 100
+loot_weight = 5
+min_sector_tier = 2
+description = "Higher sustained output (+12% weapon damage)."
+[items.modifiers]
+weapon_damage_multiplier = 1.12
+
+# --- Consumables ---
+[[items]]
+id = "MEDKIT"
+display_name = "Trauma Medkit"
+category = "consumable"
+buy_price = 140
+sell_price = 60
+max_stack = 10
+max_durability = 0
+loot_weight = 22
+min_sector_tier = 1
+description = "Restores 60 HP immediately."
+[items.modifiers]
+heal_amount = 60.0
+
+[[items]]
+id = "AMMO_PACK"
+display_name = "Field Ammo Case"
+category = "consumable"
+buy_price = 110
+sell_price = 45
+max_stack = 10
+max_durability = 0
+loot_weight = 20
+min_sector_tier = 1
+description = "Resupplies combat readiness and restores a small stamina boost."
+[items.modifiers]
+heal_amount = 15.0
+
+[[items]]
+id = "BIO_FILTER"
+display_name = "Anti-Bio Filter"
+category = "consumable"
+buy_price = 260
+sell_price = 115
+max_stack = 6
+max_durability = 0
+loot_weight = 12
+min_sector_tier = 2
+description = "Purges spore toxins during BIO_FOG events (+35 HP)."
+[items.modifiers]
+heal_amount = 35.0
+
+[[items]]
+id = "ALPHA_BEACON"
+display_name = "Alpha Lure Beacon"
+category = "consumable"
+buy_price = 900
+sell_price = 400
+max_stack = 3
+max_durability = 0
+loot_weight = 3
+min_sector_tier = 2
+description = "Triggers an immediate high-threat wave / Apex encounter."
+
+# --- Sector Keycards ---
+[[items]]
+id = "SECTOR_2_KEY"
+display_name = "Sector 2 Access Card"
+category = "keycard"
+buy_price = 600
+sell_price = 250
+max_stack = 5
+max_durability = 0
+loot_weight = 8
+min_sector_tier = 1
+description = "Grants clearance to transfer into Sector 2 (Medium risk)."
+
+[[items]]
+id = "SECTOR_3_KEY"
+display_name = "Sector 3 Clearance Key"
+category = "keycard"
+buy_price = 1600
+sell_price = 700
+max_stack = 5
+max_durability = 0
+loot_weight = 4
+min_sector_tier = 2
+description = "Grants clearance to transfer into Sector 3 (High risk)."
+
+[[items]]
+id = "REDZONE_PASS"
+display_name = "Containment Red-Zone Pass"
+category = "keycard"
+buy_price = 3500
+sell_price = 1550
+max_stack = 3
+max_durability = 0
+loot_weight = 1
+min_sector_tier = 3
+description = "Required clearance for the Containment Red Zone."
+
+# --- Salvage Loot (sell in Safe Zone or trade/market) ---
+[[items]]
+id = "SCRAP_METAL"
+display_name = "Salvaged Alloy Scrap"
+category = "loot"
+buy_price = 0
+sell_price = 35
+max_stack = 50
+max_durability = 0
+loot_weight = 45
+min_sector_tier = 1
+description = "Common industrial scrap recovered from infected."
+
+[[items]]
+id = "INFECTED_SAMPLE"
+display_name = "Mutagen Tissue Sample"
+category = "loot"
+buy_price = 0
+sell_price = 95
+max_stack = 25
+max_durability = 0
+loot_weight = 26
+min_sector_tier = 1
+description = "Valuable bio-research specimen."
+
+[[items]]
+id = "BLACKBOX_DATA"
+display_name = "Encrypted Blackbox Drive"
+category = "loot"
+buy_price = 0
+sell_price = 260
+max_stack = 10
+max_durability = 0
+loot_weight = 10
+min_sector_tier = 2
+description = "Recovered telemetry drive from fallen squads."
+
+[[items]]
+id = "SPECIMEN_CORE"
+display_name = "Alpha Specimen Core"
+category = "loot"
+buy_price = 0
+sell_price = 680
+max_stack = 5
+max_durability = 0
+loot_weight = 3
+min_sector_tier = 3
+description = "Rare apex biomass core prized by containment labs."

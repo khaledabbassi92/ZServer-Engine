@@ -36,6 +36,11 @@ pub const SQLITE_MIGRATIONS: &[Migration] = &[
         name: "rank_integrity",
         sql: include_str!("../migrations_sqlite/0002_rank_integrity.sql"),
     },
+    Migration {
+        version: 3,
+        name: "economy_sectors",
+        sql: include_str!("../migrations_sqlite/0003_economy_sectors.sql"),
+    },
 ];
 
 pub const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -48,6 +53,11 @@ pub const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 2,
         name: "rank_integrity",
         sql: include_str!("../migrations_postgres/0002_rank_integrity.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "economy_sectors",
+        sql: include_str!("../migrations_postgres/0003_economy_sectors.sql"),
     },
 ];
 

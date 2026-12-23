@@ -12,7 +12,10 @@ use std::path::Path;
 use uuid::Uuid;
 use zs_core::security::validate_new_username;
 use zs_core::{AccountId, CoreError, CoreResult, SessionId};
-use zs_progression::{PlayerInventoryFoundation, PlayerStats, XpSource};
+use zs_progression::{
+    CurrencySource, ExtractOutcome, ItemLocation, MarketListing, PlayerInventoryFoundation,
+    PlayerItem, PlayerStats, PlayerWallet, TradeOffer, XpSource,
+};
 use zs_ranks::{PlayerRankAssignment, RankAuditEntry};
 
 #[derive(Clone)]
@@ -1350,6 +1353,1383 @@ impl PlatformStore for SqliteStore {
         }
         Ok(out)
     }
+
+    async fn get_wallet(
+        &self,
+        account_id: AccountId,
+        base_stash_slots: u32,
+        starting_cash: i64,
+    ) -> CoreResult<PlayerWallet> {
+        let now = Utc::now();
+        sqlx::query(
+            "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
+             VALUES (?, ?, 0, ?, ?)",
+        )
+        .bind(account_id.to_string())
+        .bind(starting_cash.max(0))
+        .bind(base_stash_slots.max(1) as i64)
+        .bind(now.to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(map_err)?;
+
+        let r = sqlx::query(
+            "SELECT account_id, banked_cash, carried_cash, stash_slots, updated_at
+             FROM player_wallets WHERE account_id = ?",
+        )
+        .bind(account_id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_err)?;
+
+        Ok(PlayerWallet {
+            account_id: parse_uuid(r.get("account_id"))?,
+            banked_cash: r.get("banked_cash"),
+            carried_cash: r.get("carried_cash"),
+            stash_slots: r.get::<i64, _>("stash_slots").max(1) as u32,
+            updated_at: parse_dt(r.get("updated_at"))?,
+        })
+    }
+
+    async fn adjust_currency(
+        &self,
+        event_id: Uuid,
+        account_id: AccountId,
+        server_id: &str,
+        source: CurrencySource,
+        delta_banked: i64,
+        delta_carried: i64,
+    ) -> CoreResult<bool> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let acct_str = account_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        sqlx::query(
+            "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
+             VALUES (?, 250, 0, 32, ?)",
+        )
+        .bind(&acct_str)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        let inserted = sqlx::query(
+            "INSERT OR IGNORE INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(event_id.to_string())
+        .bind(&acct_str)
+        .bind(server_id)
+        .bind(source.as_str())
+        .bind(delta_banked)
+        .bind(delta_carried)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        if inserted.rows_affected() == 0 {
+            tx.commit().await.map_err(map_err)?;
+            return Ok(false);
+        }
+
+        let res = sqlx::query(
+            "UPDATE player_wallets
+             SET banked_cash = banked_cash + ?, carried_cash = carried_cash + ?, updated_at = ?
+             WHERE account_id = ? AND banked_cash + ? >= 0 AND carried_cash + ? >= 0",
+        )
+        .bind(delta_banked)
+        .bind(delta_carried)
+        .bind(&now_str)
+        .bind(&acct_str)
+        .bind(delta_banked)
+        .bind(delta_carried)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        if res.rows_affected() == 0 {
+            return Err(CoreError::Validation("insufficient funds".into()));
+        }
+
+        tx.commit().await.map_err(map_err)?;
+        Ok(true)
+    }
+
+    async fn bank_transfer(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+        to_bank: bool,
+        amount: i64,
+    ) -> CoreResult<PlayerWallet> {
+        if amount <= 0 {
+            return Err(CoreError::Validation("amount must be > 0".into()));
+        }
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let acct_str = account_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        sqlx::query(
+            "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
+             VALUES (?, 250, 0, 32, ?)",
+        )
+        .bind(&acct_str)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        let (db, dc, source) = if to_bank {
+            (amount, -amount, CurrencySource::BankDeposit)
+        } else {
+            (-amount, amount, CurrencySource::BankWithdraw)
+        };
+
+        let res = sqlx::query(
+            "UPDATE player_wallets
+             SET banked_cash = banked_cash + ?, carried_cash = carried_cash + ?, updated_at = ?
+             WHERE account_id = ? AND banked_cash + ? >= 0 AND carried_cash + ? >= 0",
+        )
+        .bind(db)
+        .bind(dc)
+        .bind(&now_str)
+        .bind(&acct_str)
+        .bind(db)
+        .bind(dc)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        if res.rows_affected() == 0 {
+            return Err(CoreError::Validation("insufficient funds for transfer".into()));
+        }
+
+        sqlx::query(
+            "INSERT INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(&acct_str)
+        .bind(server_id)
+        .bind(source.as_str())
+        .bind(db)
+        .bind(dc)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        let r = sqlx::query(
+            "SELECT account_id, banked_cash, carried_cash, stash_slots, updated_at
+             FROM player_wallets WHERE account_id = ?",
+        )
+        .bind(&acct_str)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        tx.commit().await.map_err(map_err)?;
+        Ok(PlayerWallet {
+            account_id: parse_uuid(r.get("account_id"))?,
+            banked_cash: r.get("banked_cash"),
+            carried_cash: r.get("carried_cash"),
+            stash_slots: r.get::<i64, _>("stash_slots").max(1) as u32,
+            updated_at: parse_dt(r.get("updated_at"))?,
+        })
+    }
+
+    async fn extract_to_safe_zone(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+    ) -> CoreResult<ExtractOutcome> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let acct_str = account_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        sqlx::query(
+            "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
+             VALUES (?, 250, 0, 32, ?)",
+        )
+        .bind(&acct_str)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        let row = sqlx::query(
+            "SELECT banked_cash, carried_cash FROM player_wallets WHERE account_id = ?",
+        )
+        .bind(&acct_str)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_err)?;
+        let banked: i64 = row.get("banked_cash");
+        let carried: i64 = row.get("carried_cash");
+
+        if carried > 0 {
+            sqlx::query(
+                "UPDATE player_wallets SET banked_cash = banked_cash + ?, carried_cash = 0, updated_at = ? WHERE account_id = ?",
+            )
+            .bind(carried)
+            .bind(&now_str)
+            .bind(&acct_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+            sqlx::query(
+                "INSERT INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(Uuid::now_v7().to_string())
+            .bind(&acct_str)
+            .bind(server_id)
+            .bind(CurrencySource::Extract.as_str())
+            .bind(carried)
+            .bind(-carried)
+            .bind(&now_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+        }
+
+        let moved = sqlx::query(
+            "UPDATE player_items SET location = 'stash', updated_at = ? WHERE account_id = ? AND location = 'bag'",
+        )
+        .bind(&now_str)
+        .bind(&acct_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        tx.commit().await.map_err(map_err)?;
+        Ok(ExtractOutcome {
+            cash_banked: carried,
+            items_stashed: moved.rows_affected() as u32,
+            new_banked_cash: banked + carried,
+        })
+    }
+
+    async fn list_items(
+        &self,
+        account_id: AccountId,
+        location: Option<ItemLocation>,
+    ) -> CoreResult<Vec<PlayerItem>> {
+        let rows = match location {
+            Some(loc) => {
+                sqlx::query(
+                    "SELECT instance_id, account_id, item_id, quantity, location, durability, max_durability, mods_json, equipped_slot, updated_at
+                     FROM player_items WHERE account_id = ? AND location = ? ORDER BY updated_at DESC",
+                )
+                .bind(account_id.to_string())
+                .bind(loc.as_str())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(map_err)?
+            }
+            None => {
+                sqlx::query(
+                    "SELECT instance_id, account_id, item_id, quantity, location, durability, max_durability, mods_json, equipped_slot, updated_at
+                     FROM player_items WHERE account_id = ? ORDER BY location ASC, updated_at DESC",
+                )
+                .bind(account_id.to_string())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(map_err)?
+            }
+        };
+
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            out.push(row_to_item_sqlite(&r)?);
+        }
+        Ok(out)
+    }
+
+    async fn add_item(
+        &self,
+        account_id: AccountId,
+        item_id: &str,
+        quantity: u32,
+        location: ItemLocation,
+        max_durability: i32,
+        max_stack: u32,
+    ) -> CoreResult<PlayerItem> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let acct_str = account_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        let item = sqlite_add_item_tx(
+            &mut tx,
+            &acct_str,
+            account_id,
+            item_id,
+            quantity.max(1),
+            location,
+            max_durability,
+            max_stack.max(1),
+            &now_str,
+            now,
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_err)?;
+        Ok(item)
+    }
+
+    async fn consume_item(
+        &self,
+        account_id: AccountId,
+        item_id: &str,
+        quantity: u32,
+    ) -> CoreResult<bool> {
+        let qty = quantity.max(1) as i64;
+        let acct_str = account_id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        let row = sqlx::query(
+            "SELECT instance_id, quantity FROM player_items
+             WHERE account_id = ? AND item_id = ? AND location IN ('bag', 'stash') AND quantity >= ?
+             ORDER BY CASE location WHEN 'bag' THEN 0 ELSE 1 END, updated_at ASC LIMIT 1",
+        )
+        .bind(&acct_str)
+        .bind(item_id)
+        .bind(qty)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        let Some(r) = row else {
+            tx.commit().await.map_err(map_err)?;
+            return Ok(false);
+        };
+        let inst_id: String = r.get("instance_id");
+        let cur_qty: i64 = r.get("quantity");
+        if cur_qty == qty {
+            sqlx::query("DELETE FROM player_items WHERE instance_id = ?")
+                .bind(&inst_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_err)?;
+        } else {
+            sqlx::query(
+                "UPDATE player_items SET quantity = quantity - ?, updated_at = ? WHERE instance_id = ?",
+            )
+            .bind(qty)
+            .bind(&now_str)
+            .bind(&inst_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+        }
+        tx.commit().await.map_err(map_err)?;
+        Ok(true)
+    }
+
+    async fn equip_item(
+        &self,
+        account_id: AccountId,
+        instance_id: Uuid,
+        slot: &str,
+    ) -> CoreResult<()> {
+        let acct_str = account_id.to_string();
+        let inst_str = instance_id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        let exists = sqlx::query(
+            "SELECT instance_id FROM player_items WHERE instance_id = ? AND account_id = ?",
+        )
+        .bind(&inst_str)
+        .bind(&acct_str)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_err)?;
+        if exists.is_none() {
+            return Err(CoreError::NotFound("item instance not found".into()));
+        }
+
+        sqlx::query(
+            "UPDATE player_items SET location = 'stash', equipped_slot = NULL, updated_at = ?
+             WHERE account_id = ? AND location = 'equipped' AND equipped_slot = ?",
+        )
+        .bind(&now_str)
+        .bind(&acct_str)
+        .bind(slot)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        sqlx::query(
+            "UPDATE player_items SET location = 'equipped', equipped_slot = ?, updated_at = ?
+             WHERE instance_id = ? AND account_id = ?",
+        )
+        .bind(slot)
+        .bind(&now_str)
+        .bind(&inst_str)
+        .bind(&acct_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        tx.commit().await.map_err(map_err)?;
+        Ok(())
+    }
+
+    async fn shop_buy_item(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+        item_id: &str,
+        qty: u32,
+        unit_price: i64,
+        dest: ItemLocation,
+        max_durability: i32,
+        max_stack: u32,
+    ) -> CoreResult<(PlayerItem, i64)> {
+        let total = unit_price.saturating_mul(qty.max(1) as i64);
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let acct_str = account_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        sqlx::query(
+            "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
+             VALUES (?, 250, 0, 32, ?)",
+        )
+        .bind(&acct_str)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        let res = sqlx::query(
+            "UPDATE player_wallets SET banked_cash = banked_cash - ?, updated_at = ?
+             WHERE account_id = ? AND banked_cash >= ?",
+        )
+        .bind(total)
+        .bind(&now_str)
+        .bind(&acct_str)
+        .bind(total)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+        if res.rows_affected() == 0 {
+            return Err(CoreError::Validation(format!(
+                "insufficient banked cash (need ${total})"
+            )));
+        }
+
+        sqlx::query(
+            "INSERT INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, ?)",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(&acct_str)
+        .bind(server_id)
+        .bind(CurrencySource::ShopBuy.as_str())
+        .bind(-total)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        let item = sqlite_add_item_tx(
+            &mut tx,
+            &acct_str,
+            account_id,
+            item_id,
+            qty.max(1),
+            dest,
+            max_durability,
+            max_stack.max(1),
+            &now_str,
+            now,
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_err)?;
+        Ok((item, total))
+    }
+
+    async fn shop_sell_item(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+        instance_id: Uuid,
+        qty: u32,
+        unit_price: i64,
+    ) -> CoreResult<i64> {
+        let now_str = Utc::now().to_rfc3339();
+        let acct_str = account_id.to_string();
+        let inst_str = instance_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        let row = sqlx::query(
+            "SELECT quantity FROM player_items WHERE instance_id = ? AND account_id = ?",
+        )
+        .bind(&inst_str)
+        .bind(&acct_str)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_err)?;
+        let Some(r) = row else {
+            return Err(CoreError::NotFound("item instance not found".into()));
+        };
+        let cur_qty: i64 = r.get("quantity");
+        let sell_qty = (qty.max(1) as i64).min(cur_qty);
+        let payout = unit_price.saturating_mul(sell_qty);
+
+        if sell_qty >= cur_qty {
+            sqlx::query("DELETE FROM player_items WHERE instance_id = ? AND account_id = ?")
+                .bind(&inst_str)
+                .bind(&acct_str)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_err)?;
+        } else {
+            sqlx::query(
+                "UPDATE player_items SET quantity = quantity - ?, updated_at = ? WHERE instance_id = ?",
+            )
+            .bind(sell_qty)
+            .bind(&now_str)
+            .bind(&inst_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+        }
+
+        sqlx::query(
+            "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
+             VALUES (?, 250, 0, 32, ?)",
+        )
+        .bind(&acct_str)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+        sqlx::query(
+            "UPDATE player_wallets SET banked_cash = banked_cash + ?, updated_at = ? WHERE account_id = ?",
+        )
+        .bind(payout)
+        .bind(&now_str)
+        .bind(&acct_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+        sqlx::query(
+            "INSERT INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, ?)",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(&acct_str)
+        .bind(server_id)
+        .bind(CurrencySource::ShopSell.as_str())
+        .bind(payout)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        tx.commit().await.map_err(map_err)?;
+        Ok(payout)
+    }
+
+    async fn repair_equipped_items(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+        cost_per_point: i64,
+    ) -> CoreResult<(i32, i64)> {
+        let now_str = Utc::now().to_rfc3339();
+        let acct_str = account_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        let rows = sqlx::query(
+            "SELECT instance_id, durability, max_durability FROM player_items
+             WHERE account_id = ? AND location = 'equipped' AND max_durability > 0 AND durability < max_durability",
+        )
+        .bind(&acct_str)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        let mut total_missing = 0_i32;
+        for r in &rows {
+            let d: i64 = r.get("durability");
+            let m: i64 = r.get("max_durability");
+            total_missing += (m - d).max(0) as i32;
+        }
+        if total_missing == 0 {
+            tx.commit().await.map_err(map_err)?;
+            return Ok((0, 0));
+        }
+
+        let cost = (total_missing as i64).saturating_mul(cost_per_point.max(0));
+        if cost > 0 {
+            let res = sqlx::query(
+                "UPDATE player_wallets SET banked_cash = banked_cash - ?, updated_at = ?
+                 WHERE account_id = ? AND banked_cash >= ?",
+            )
+            .bind(cost)
+            .bind(&now_str)
+            .bind(&acct_str)
+            .bind(cost)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+            if res.rows_affected() == 0 {
+                return Err(CoreError::Validation(format!(
+                    "insufficient banked cash for repair (need ${cost})"
+                )));
+            }
+            sqlx::query(
+                "INSERT INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, ?)",
+            )
+            .bind(Uuid::now_v7().to_string())
+            .bind(&acct_str)
+            .bind(server_id)
+            .bind(CurrencySource::Repair.as_str())
+            .bind(-cost)
+            .bind(&now_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+        }
+
+        sqlx::query(
+            "UPDATE player_items SET durability = max_durability, updated_at = ?
+             WHERE account_id = ? AND location = 'equipped' AND max_durability > 0",
+        )
+        .bind(&now_str)
+        .bind(&acct_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        tx.commit().await.map_err(map_err)?;
+        Ok((total_missing, cost))
+    }
+
+    async fn apply_death_penalty(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+        carried_cash_lost: i64,
+        banked_repair_fee: i64,
+        bag_losses: &[(Uuid, u32)],
+        durability_loss: i32,
+    ) -> CoreResult<()> {
+        let now_str = Utc::now().to_rfc3339();
+        let acct_str = account_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        if carried_cash_lost > 0 || banked_repair_fee > 0 {
+            sqlx::query(
+                "UPDATE player_wallets
+                 SET carried_cash = MAX(0, carried_cash - ?),
+                     banked_cash = MAX(0, banked_cash - ?),
+                     updated_at = ?
+                 WHERE account_id = ?",
+            )
+            .bind(carried_cash_lost.max(0))
+            .bind(banked_repair_fee.max(0))
+            .bind(&now_str)
+            .bind(&acct_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+
+            sqlx::query(
+                "INSERT INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(Uuid::now_v7().to_string())
+            .bind(&acct_str)
+            .bind(server_id)
+            .bind(CurrencySource::DeathPenalty.as_str())
+            .bind(-banked_repair_fee.max(0))
+            .bind(-carried_cash_lost.max(0))
+            .bind(&now_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+        }
+
+        for (inst_id, qty_lost) in bag_losses {
+            let inst_str = inst_id.to_string();
+            let row = sqlx::query(
+                "SELECT quantity FROM player_items WHERE instance_id = ? AND account_id = ? AND location = 'bag'",
+            )
+            .bind(&inst_str)
+            .bind(&acct_str)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_err)?;
+            if let Some(r) = row {
+                let cur: i64 = r.get("quantity");
+                let loss = (*qty_lost as i64).min(cur);
+                if loss >= cur {
+                    sqlx::query("DELETE FROM player_items WHERE instance_id = ?")
+                        .bind(&inst_str)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(map_err)?;
+                } else {
+                    sqlx::query(
+                        "UPDATE player_items SET quantity = quantity - ?, updated_at = ? WHERE instance_id = ?",
+                    )
+                    .bind(loss)
+                    .bind(&now_str)
+                    .bind(&inst_str)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_err)?;
+                }
+            }
+        }
+
+        if durability_loss > 0 {
+            sqlx::query(
+                "UPDATE player_items SET durability = MAX(0, durability - ?), updated_at = ?
+                 WHERE account_id = ? AND location = 'equipped' AND max_durability > 0",
+            )
+            .bind(durability_loss as i64)
+            .bind(&now_str)
+            .bind(&acct_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+        }
+
+        tx.commit().await.map_err(map_err)?;
+        Ok(())
+    }
+
+    async fn list_market_listings(&self, limit: i64) -> CoreResult<Vec<MarketListing>> {
+        let rows = sqlx::query(
+            "SELECT listing_id, seller_account_id, item_instance_id, item_id, quantity, price_cash, created_at, sold_at, buyer_account_id, cancelled_at
+             FROM market_listings WHERE sold_at IS NULL AND cancelled_at IS NULL ORDER BY created_at DESC LIMIT ?",
+        )
+        .bind(limit.clamp(1, 100))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_err)?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let sold_s: Option<String> = r.get("sold_at");
+            let buyer_s: Option<String> = r.get("buyer_account_id");
+            let cancel_s: Option<String> = r.get("cancelled_at");
+            out.push(MarketListing {
+                listing_id: parse_uuid(r.get("listing_id"))?,
+                seller_account_id: parse_uuid(r.get("seller_account_id"))?,
+                item_instance_id: parse_uuid(r.get("item_instance_id"))?,
+                item_id: r.get("item_id"),
+                quantity: r.get::<i64, _>("quantity") as u32,
+                price_cash: r.get("price_cash"),
+                created_at: parse_dt(r.get("created_at"))?,
+                sold_at: sold_s.map(parse_dt).transpose()?,
+                buyer_account_id: buyer_s.map(parse_uuid).transpose()?,
+                cancelled_at: cancel_s.map(parse_dt).transpose()?,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn create_market_listing(
+        &self,
+        seller_id: AccountId,
+        instance_id: Uuid,
+        price_cash: i64,
+    ) -> CoreResult<MarketListing> {
+        if price_cash <= 0 {
+            return Err(CoreError::Validation("price must be > 0".into()));
+        }
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let seller_str = seller_id.to_string();
+        let inst_str = instance_id.to_string();
+        let listing_id = Uuid::now_v7();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        let row = sqlx::query(
+            "SELECT item_id, quantity FROM player_items WHERE instance_id = ? AND account_id = ? AND location != 'equipped'",
+        )
+        .bind(&inst_str)
+        .bind(&seller_str)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_err)?;
+        let Some(r) = row else {
+            return Err(CoreError::NotFound(
+                "unequipped item instance not found".into(),
+            ));
+        };
+        let item_id: String = r.get("item_id");
+        let quantity: i64 = r.get("quantity");
+
+        sqlx::query(
+            "INSERT INTO market_listings (listing_id, seller_account_id, item_instance_id, item_id, quantity, price_cash, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(listing_id.to_string())
+        .bind(&seller_str)
+        .bind(&inst_str)
+        .bind(&item_id)
+        .bind(quantity)
+        .bind(price_cash)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        tx.commit().await.map_err(map_err)?;
+        Ok(MarketListing {
+            listing_id,
+            seller_account_id: seller_id,
+            item_instance_id: instance_id,
+            item_id,
+            quantity: quantity as u32,
+            price_cash,
+            created_at: now,
+            sold_at: None,
+            buyer_account_id: None,
+            cancelled_at: None,
+        })
+    }
+
+    async fn cancel_market_listing(
+        &self,
+        seller_id: AccountId,
+        listing_id: Uuid,
+    ) -> CoreResult<()> {
+        let now_str = Utc::now().to_rfc3339();
+        let res = sqlx::query(
+            "UPDATE market_listings SET cancelled_at = ?
+             WHERE listing_id = ? AND seller_account_id = ? AND sold_at IS NULL AND cancelled_at IS NULL",
+        )
+        .bind(&now_str)
+        .bind(listing_id.to_string())
+        .bind(seller_id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(map_err)?;
+        if res.rows_affected() == 0 {
+            return Err(CoreError::NotFound("active listing not found".into()));
+        }
+        Ok(())
+    }
+
+    async fn buy_market_listing(
+        &self,
+        buyer_id: AccountId,
+        server_id: &str,
+        listing_id: Uuid,
+        fee_pct: f32,
+    ) -> CoreResult<MarketListing> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let buyer_str = buyer_id.to_string();
+        let list_str = listing_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        let row = sqlx::query(
+            "SELECT seller_account_id, item_instance_id, item_id, quantity, price_cash, created_at
+             FROM market_listings WHERE listing_id = ? AND sold_at IS NULL AND cancelled_at IS NULL",
+        )
+        .bind(&list_str)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_err)?;
+        let Some(r) = row else {
+            return Err(CoreError::NotFound("active listing not found".into()));
+        };
+        let seller_id = parse_uuid(r.get("seller_account_id"))?;
+        if seller_id == buyer_id {
+            return Err(CoreError::Validation("cannot buy your own listing".into()));
+        }
+        let seller_str = seller_id.to_string();
+        let inst_id = parse_uuid(r.get("item_instance_id"))?;
+        let item_id: String = r.get("item_id");
+        let quantity: i64 = r.get("quantity");
+        let price: i64 = r.get("price_cash");
+        let created_at = parse_dt(r.get("created_at"))?;
+        let fee = ((price as f32) * fee_pct.clamp(0.0, 0.5)).round() as i64;
+        let seller_payout = (price - fee).max(0);
+
+        let debit = sqlx::query(
+            "UPDATE player_wallets SET banked_cash = banked_cash - ?, updated_at = ?
+             WHERE account_id = ? AND banked_cash >= ?",
+        )
+        .bind(price)
+        .bind(&now_str)
+        .bind(&buyer_str)
+        .bind(price)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+        if debit.rows_affected() == 0 {
+            return Err(CoreError::Validation("insufficient banked cash".into()));
+        }
+
+        sqlx::query(
+            "UPDATE player_wallets SET banked_cash = banked_cash + ?, updated_at = ? WHERE account_id = ?",
+        )
+        .bind(seller_payout)
+        .bind(&now_str)
+        .bind(&seller_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        sqlx::query(
+            "UPDATE player_items SET account_id = ?, location = 'stash', equipped_slot = NULL, updated_at = ?
+             WHERE instance_id = ? AND account_id = ?",
+        )
+        .bind(&buyer_str)
+        .bind(&now_str)
+        .bind(inst_id.to_string())
+        .bind(&seller_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        sqlx::query(
+            "UPDATE market_listings SET sold_at = ?, buyer_account_id = ?
+             WHERE listing_id = ? AND sold_at IS NULL AND cancelled_at IS NULL",
+        )
+        .bind(&now_str)
+        .bind(&buyer_str)
+        .bind(&list_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        sqlx::query(
+            "INSERT INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, ?)",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(&buyer_str)
+        .bind(server_id)
+        .bind(CurrencySource::MarketPurchase.as_str())
+        .bind(-price)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+        sqlx::query(
+            "INSERT INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, ?)",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(&seller_str)
+        .bind(server_id)
+        .bind(CurrencySource::MarketSale.as_str())
+        .bind(seller_payout)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        tx.commit().await.map_err(map_err)?;
+        Ok(MarketListing {
+            listing_id,
+            seller_account_id: seller_id,
+            item_instance_id: inst_id,
+            item_id,
+            quantity: quantity as u32,
+            price_cash: price,
+            created_at,
+            sold_at: Some(now),
+            buyer_account_id: Some(buyer_id),
+            cancelled_at: None,
+        })
+    }
+
+    async fn create_trade_offer(
+        &self,
+        from_id: AccountId,
+        to_id: AccountId,
+        offered_cash: i64,
+        requested_cash: i64,
+        offered_item: Option<Uuid>,
+        requested_item: Option<Uuid>,
+    ) -> CoreResult<TradeOffer> {
+        if from_id == to_id {
+            return Err(CoreError::Validation("cannot trade with yourself".into()));
+        }
+        let trade_id = Uuid::now_v7();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        sqlx::query(
+            "INSERT INTO trade_offers (trade_id, from_account_id, to_account_id, offered_cash, requested_cash, offered_item_instance_id, requested_item_instance_id, status, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+        )
+        .bind(trade_id.to_string())
+        .bind(from_id.to_string())
+        .bind(to_id.to_string())
+        .bind(offered_cash.max(0))
+        .bind(requested_cash.max(0))
+        .bind(offered_item.map(|u| u.to_string()))
+        .bind(requested_item.map(|u| u.to_string()))
+        .bind(&now_str)
+        .execute(&self.pool)
+        .await
+        .map_err(map_err)?;
+
+        Ok(TradeOffer {
+            trade_id,
+            from_account_id: from_id,
+            to_account_id: to_id,
+            offered_cash: offered_cash.max(0),
+            requested_cash: requested_cash.max(0),
+            offered_item_instance_id: offered_item,
+            requested_item_instance_id: requested_item,
+            status: "pending".to_string(),
+            created_at: now,
+            resolved_at: None,
+        })
+    }
+
+    async fn list_trade_offers(&self, account_id: AccountId) -> CoreResult<Vec<TradeOffer>> {
+        let acct_str = account_id.to_string();
+        let rows = sqlx::query(
+            "SELECT trade_id, from_account_id, to_account_id, offered_cash, requested_cash, offered_item_instance_id, requested_item_instance_id, status, created_at, resolved_at
+             FROM trade_offers WHERE (from_account_id = ? OR to_account_id = ?) AND status = 'pending' ORDER BY created_at DESC LIMIT 30",
+        )
+        .bind(&acct_str)
+        .bind(&acct_str)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_err)?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let off_s: Option<String> = r.get("offered_item_instance_id");
+            let req_s: Option<String> = r.get("requested_item_instance_id");
+            let res_s: Option<String> = r.get("resolved_at");
+            out.push(TradeOffer {
+                trade_id: parse_uuid(r.get("trade_id"))?,
+                from_account_id: parse_uuid(r.get("from_account_id"))?,
+                to_account_id: parse_uuid(r.get("to_account_id"))?,
+                offered_cash: r.get("offered_cash"),
+                requested_cash: r.get("requested_cash"),
+                offered_item_instance_id: off_s.map(parse_uuid).transpose()?,
+                requested_item_instance_id: req_s.map(parse_uuid).transpose()?,
+                status: r.get("status"),
+                created_at: parse_dt(r.get("created_at"))?,
+                resolved_at: res_s.map(parse_dt).transpose()?,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn respond_trade_offer(
+        &self,
+        actor_id: AccountId,
+        server_id: &str,
+        trade_id: Uuid,
+        accept: bool,
+    ) -> CoreResult<TradeOffer> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let tid_str = trade_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        let row = sqlx::query(
+            "SELECT from_account_id, to_account_id, offered_cash, requested_cash, offered_item_instance_id, requested_item_instance_id, created_at
+             FROM trade_offers WHERE trade_id = ? AND status = 'pending'",
+        )
+        .bind(&tid_str)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_err)?;
+        let Some(r) = row else {
+            return Err(CoreError::NotFound("pending trade offer not found".into()));
+        };
+        let from_id = parse_uuid(r.get("from_account_id"))?;
+        let to_id = parse_uuid(r.get("to_account_id"))?;
+        let offered_cash: i64 = r.get("offered_cash");
+        let requested_cash: i64 = r.get("requested_cash");
+        let off_item = r
+            .get::<Option<String>, _>("offered_item_instance_id")
+            .map(parse_uuid)
+            .transpose()?;
+        let req_item = r
+            .get::<Option<String>, _>("requested_item_instance_id")
+            .map(parse_uuid)
+            .transpose()?;
+        let created_at = parse_dt(r.get("created_at"))?;
+
+        if !accept {
+            if actor_id != to_id && actor_id != from_id {
+                return Err(CoreError::Forbidden("not part of this trade".into()));
+            }
+            let status = if actor_id == from_id { "cancelled" } else { "declined" };
+            sqlx::query("UPDATE trade_offers SET status = ?, resolved_at = ? WHERE trade_id = ?")
+                .bind(status)
+                .bind(&now_str)
+                .bind(&tid_str)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_err)?;
+            tx.commit().await.map_err(map_err)?;
+            return Ok(TradeOffer {
+                trade_id,
+                from_account_id: from_id,
+                to_account_id: to_id,
+                offered_cash,
+                requested_cash,
+                offered_item_instance_id: off_item,
+                requested_item_instance_id: req_item,
+                status: status.to_string(),
+                created_at,
+                resolved_at: Some(now),
+            });
+        }
+
+        if actor_id != to_id {
+            return Err(CoreError::Forbidden("only the recipient can accept a trade".into()));
+        }
+
+        if offered_cash > 0 {
+            let res = sqlx::query(
+                "UPDATE player_wallets SET banked_cash = banked_cash - ?, updated_at = ? WHERE account_id = ? AND banked_cash >= ?",
+            )
+            .bind(offered_cash)
+            .bind(&now_str)
+            .bind(from_id.to_string())
+            .bind(offered_cash)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+            if res.rows_affected() == 0 {
+                return Err(CoreError::Validation("sender lacks offered cash".into()));
+            }
+            sqlx::query("UPDATE player_wallets SET banked_cash = banked_cash + ?, updated_at = ? WHERE account_id = ?")
+                .bind(offered_cash)
+                .bind(&now_str)
+                .bind(to_id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(map_err)?;
+        }
+        if requested_cash > 0 {
+            let res = sqlx::query(
+                "UPDATE player_wallets SET banked_cash = banked_cash - ?, updated_at = ? WHERE account_id = ? AND banked_cash >= ?",
+            )
+            .bind(requested_cash)
+            .bind(&now_str)
+            .bind(to_id.to_string())
+            .bind(requested_cash)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+            if res.rows_affected() == 0 {
+                return Err(CoreError::Validation("you lack requested cash".into()));
+            }
+            sqlx::query("UPDATE player_wallets SET banked_cash = banked_cash + ?, updated_at = ? WHERE account_id = ?")
+                .bind(requested_cash)
+                .bind(&now_str)
+                .bind(from_id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(map_err)?;
+        }
+        if let Some(iid) = off_item {
+            let res = sqlx::query(
+                "UPDATE player_items SET account_id = ?, location = 'stash', equipped_slot = NULL, updated_at = ?
+                 WHERE instance_id = ? AND account_id = ? AND location != 'equipped'",
+            )
+            .bind(to_id.to_string())
+            .bind(&now_str)
+            .bind(iid.to_string())
+            .bind(from_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+            if res.rows_affected() == 0 {
+                return Err(CoreError::Validation("offered item no longer available".into()));
+            }
+        }
+        if let Some(iid) = req_item {
+            let res = sqlx::query(
+                "UPDATE player_items SET account_id = ?, location = 'stash', equipped_slot = NULL, updated_at = ?
+                 WHERE instance_id = ? AND account_id = ? AND location != 'equipped'",
+            )
+            .bind(from_id.to_string())
+            .bind(&now_str)
+            .bind(iid.to_string())
+            .bind(to_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+            if res.rows_affected() == 0 {
+                return Err(CoreError::Validation("requested item no longer available".into()));
+            }
+        }
+
+        if offered_cash != requested_cash {
+            sqlx::query(
+                "INSERT INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, ?)",
+            )
+            .bind(Uuid::now_v7().to_string())
+            .bind(from_id.to_string())
+            .bind(server_id)
+            .bind(CurrencySource::Trade.as_str())
+            .bind(requested_cash - offered_cash)
+            .bind(&now_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+            sqlx::query(
+                "INSERT INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, ?)",
+            )
+            .bind(Uuid::now_v7().to_string())
+            .bind(to_id.to_string())
+            .bind(server_id)
+            .bind(CurrencySource::Trade.as_str())
+            .bind(offered_cash - requested_cash)
+            .bind(&now_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+        }
+
+        sqlx::query("UPDATE trade_offers SET status = 'accepted', resolved_at = ? WHERE trade_id = ?")
+            .bind(&now_str)
+            .bind(&tid_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+
+        tx.commit().await.map_err(map_err)?;
+        Ok(TradeOffer {
+            trade_id,
+            from_account_id: from_id,
+            to_account_id: to_id,
+            offered_cash,
+            requested_cash,
+            offered_item_instance_id: off_item,
+            requested_item_instance_id: req_item,
+            status: "accepted".to_string(),
+            created_at,
+            resolved_at: Some(now),
+        })
+    }
+}
+
+async fn sqlite_add_item_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    acct_str: &str,
+    account_id: AccountId,
+    item_id: &str,
+    quantity: u32,
+    location: ItemLocation,
+    max_durability: i32,
+    max_stack: u32,
+    now_str: &str,
+    now: DateTime<Utc>,
+) -> CoreResult<PlayerItem> {
+    if max_stack > 1 {
+        let existing = sqlx::query(
+            "SELECT instance_id, quantity FROM player_items
+             WHERE account_id = ? AND item_id = ? AND location = ? AND quantity < ?
+             ORDER BY updated_at DESC LIMIT 1",
+        )
+        .bind(acct_str)
+        .bind(item_id)
+        .bind(location.as_str())
+        .bind(max_stack as i64)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(map_err)?;
+        if let Some(r) = existing {
+            let inst_str: String = r.get("instance_id");
+            let cur_qty: i64 = r.get("quantity");
+            let new_qty = (cur_qty + quantity as i64).min(max_stack as i64);
+            sqlx::query("UPDATE player_items SET quantity = ?, updated_at = ? WHERE instance_id = ?")
+                .bind(new_qty)
+                .bind(now_str)
+                .bind(&inst_str)
+                .execute(&mut **tx)
+                .await
+                .map_err(map_err)?;
+            return Ok(PlayerItem {
+                instance_id: parse_uuid(inst_str)?,
+                account_id,
+                item_id: item_id.to_string(),
+                quantity: new_qty as u32,
+                location,
+                durability: max_durability,
+                max_durability,
+                mods: Vec::new(),
+                equipped_slot: None,
+                updated_at: now,
+            });
+        }
+    }
+
+    let inst_id = Uuid::now_v7();
+    let final_qty = quantity.min(max_stack.max(1));
+    sqlx::query(
+        "INSERT INTO player_items (instance_id, account_id, item_id, quantity, location, durability, max_durability, mods_json, equipped_slot, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, '[]', NULL, ?)",
+    )
+    .bind(inst_id.to_string())
+    .bind(acct_str)
+    .bind(item_id)
+    .bind(final_qty as i64)
+    .bind(location.as_str())
+    .bind(max_durability as i64)
+    .bind(max_durability as i64)
+    .bind(now_str)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_err)?;
+
+    Ok(PlayerItem {
+        instance_id: inst_id,
+        account_id,
+        item_id: item_id.to_string(),
+        quantity: final_qty,
+        location,
+        durability: max_durability,
+        max_durability,
+        mods: Vec::new(),
+        equipped_slot: None,
+        updated_at: now,
+    })
+}
+
+fn row_to_item_sqlite(r: &sqlx::sqlite::SqliteRow) -> CoreResult<PlayerItem> {
+    let loc_s: String = r.get("location");
+    let mods_s: String = r.get("mods_json");
+    let mods: Vec<String> = serde_json::from_str(&mods_s).unwrap_or_default();
+    Ok(PlayerItem {
+        instance_id: parse_uuid(r.get("instance_id"))?,
+        account_id: parse_uuid(r.get("account_id"))?,
+        item_id: r.get("item_id"),
+        quantity: r.get::<i64, _>("quantity").max(1) as u32,
+        location: ItemLocation::parse(&loc_s),
+        durability: r.get::<i64, _>("durability") as i32,
+        max_durability: r.get::<i64, _>("max_durability") as i32,
+        mods,
+        equipped_slot: r.get("equipped_slot"),
+        updated_at: parse_dt(r.get("updated_at"))?,
+    })
 }
 
 fn row_to_account(r: &sqlx::sqlite::SqliteRow) -> CoreResult<AccountRecord> {

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 chrono = { workspace = true }
+rand = { workspace = true }
 serde = { workspace = true }
 uuid = { workspace = true }
 zs-core = { path = "../zs-core" }

@@ -33,6 +33,8 @@ pub struct PlayerEntityState {
     pub move_speed_multiplier: f32,
     #[serde(default)]
     pub damage_resistance: f32,
+    #[serde(default = "default_one")]
+    pub weapon_damage_multiplier: f32,
     pub alive: bool,
     pub equipped_weapon: String,
     pub last_fire_ms: u64,
@@ -119,6 +121,7 @@ pub struct ZombieWorld {
     pub enable_adaptation: bool,
     pub intermission_secs: f32,
     pub empty_lobby_grace_secs: f32,
+    pub safe_zone: bool,
     empty_lobby_timer_secs: f32,
     pub players: HashMap<AccountId, PlayerEntityState>,
     pub zombies: HashMap<u64, ZombieEntityState>,
@@ -145,6 +148,7 @@ impl ZombieWorld {
             enable_adaptation,
             intermission_secs: intermission_secs as f32,
             empty_lobby_grace_secs: 90.0,
+            safe_zone: false,
             empty_lobby_timer_secs: 0.0,
             players: HashMap::new(),
             zombies: HashMap::new(),
@@ -187,6 +191,7 @@ impl ZombieWorld {
                 max_hp: BASE_PLAYER_MAX_HP,
                 move_speed_multiplier: 1.0,
                 damage_resistance: 0.0,
+                weapon_damage_multiplier: 1.0,
                 alive: true,
                 equipped_weapon: DEFAULT_STARTING_WEAPON.to_string(),
                 last_fire_ms: 0,
@@ -227,7 +232,7 @@ impl ZombieWorld {
                 1.0
             };
             p.damage_resistance = if damage_resistance.is_finite() {
-                damage_resistance.clamp(0.0, MAX_RANK_DAMAGE_RESISTANCE)
+                damage_resistance.clamp(0.0, MAX_RANK_DAMAGE_RESISTANCE + 0.15)
             } else {
                 0.0
             };
@@ -235,6 +240,26 @@ impl ZombieWorld {
                 p.equipped_weapon = sw.to_string();
             }
         }
+    }
+
+    pub fn set_weapon_damage_multiplier(&mut self, account_id: AccountId, mult: f32) {
+        if let Some(p) = self.players.get_mut(&account_id) {
+            p.weapon_damage_multiplier = if mult.is_finite() {
+                mult.clamp(0.5, 2.0)
+            } else {
+                1.0
+            };
+        }
+    }
+
+    pub fn heal_player(&mut self, account_id: AccountId, amount: f32) -> Option<f32> {
+        let p = self.players.get_mut(&account_id)?;
+        if !p.alive {
+            return None;
+        }
+        let next = (p.hp + amount.max(0.0)).min(p.max_hp);
+        p.hp = next;
+        Some(next)
     }
 
     pub fn remove_player(&mut self, account_id: AccountId) {
@@ -256,8 +281,12 @@ impl ZombieWorld {
                     pos.y.clamp(0.0, 8.0),
                     pos.z.clamp(-ARENA_HALF_EXTENT, ARENA_HALF_EXTENT),
                 );
-                // Clamp teleportation delta per update for basic movement sanity
-                if p.position.distance_to(&clamped) <= 12.0 {
+                // Enforce move_speed_multiplier on server movement step budget
+                let speed_mult = p
+                    .move_speed_multiplier
+                    .clamp(MIN_RANK_MOVE_SPEED, MAX_RANK_MOVE_SPEED);
+                let max_step = 12.0 * speed_mult;
+                if p.position.distance_to(&clamped) <= max_step {
                     p.position = clamped;
                 }
                 p.aim_dir = aim.normalized();
@@ -441,7 +470,14 @@ impl ZombieWorld {
         };
         let armor_factor = 1.0 - target.armor_rating.clamp(0.0, 0.75);
         let mutation_res = self.hive.damage_resistance_multiplier(weapon.damage_type);
-        let final_damage = (weapon.base_damage * hs_mult * armor_factor * mutation_res).max(2.0);
+        let dmg_mult = self
+            .players
+            .get(&intent.shooter_id)
+            .map(|p| p.weapon_damage_multiplier)
+            .unwrap_or(1.0)
+            .clamp(0.5, 2.0);
+        let final_damage =
+            (weapon.base_damage * hs_mult * armor_factor * mutation_res * dmg_mult).max(2.0);
 
         target.hp -= final_damage;
         let killed = target.hp <= 0.0;
@@ -508,10 +544,18 @@ impl ZombieWorld {
 
         match self.phase {
             WavePhase::Lobby => {
+                if self.safe_zone {
+                    return events;
+                }
                 self.phase = WavePhase::Intermission;
                 self.phase_timer_secs = 3.0;
             }
             WavePhase::Intermission => {
+                if self.safe_zone {
+                    self.phase = WavePhase::Lobby;
+                    self.phase_timer_secs = 0.0;
+                    return events;
+                }
                 self.phase_timer_secs -= dt_secs;
                 if self.phase_timer_secs <= 0.0 {
                     let (w, ev, alerts) = self.start_next_wave(content);
@@ -688,15 +732,17 @@ impl ZombieWorld {
             {
                 z.last_attack_ms = sim_ms;
                 if let Some(player) = self.players.get_mut(&target_id) {
-                    let res = player
-                        .damage_resistance
-                        .clamp(0.0, MAX_RANK_DAMAGE_RESISTANCE);
-                    let incoming = (z.attack_damage * (1.0 - res)).max(1.0);
-                    player.hp -= incoming;
-                    if player.hp <= 0.0 && player.alive {
-                        player.hp = 0.0;
-                        player.alive = false;
-                        player_deaths.push(target_id);
+                    if !self.safe_zone {
+                        let res = player
+                            .damage_resistance
+                            .clamp(0.0, MAX_RANK_DAMAGE_RESISTANCE + 0.15);
+                        let incoming = (z.attack_damage * (1.0 - res)).max(1.0);
+                        player.hp -= incoming;
+                        if player.hp <= 0.0 && player.alive {
+                            player.hp = 0.0;
+                            player.alive = false;
+                            player_deaths.push(target_id);
+                        }
                     }
                 }
             }

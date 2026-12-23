@@ -2,7 +2,7 @@ use crate::protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
 use async_trait::async_trait;
 use chrono::Utc;
 use prometheus::{Encoder, IntCounter, IntGauge, Registry, TextEncoder};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, watch, RwLock};
@@ -14,13 +14,17 @@ use zs_commands::{
 use zs_core::security::{validate_new_username, validate_password_len, MAX_PASSWORD_LEN};
 use zs_core::{
     AccountId, AdminConfig, ContentPack, CoreError, CoreResult, DifficultyPreset,
-    NonceReplayGuard, ServerConfig, TokenBucket, Vec3,
+    NonceReplayGuard, ServerConfig, TokenBucket, Vec3, ZoneKind,
 };
 use zs_persistence::{
     constant_time_eq, hash_password, sha256_hex, verify_password, AdminSessionClaims,
     BootstrapState, PlatformStore, PunishmentType, ServerInstanceRecord, TokenAuthority,
 };
-use zs_progression::{PlayerCard, PlayerStats, ProgressionEngine, XpSource};
+use zs_progression::{
+    calculate_kill_cash, compute_death_loss, resolve_combined_loadout, roll_loot_drop,
+    CombinedLoadout, CurrencySource, ItemLocation, PlayerCard, PlayerStats, ProgressionEngine,
+    XpSource,
+};
 use zs_ranks::RankRegistry;
 use zs_zombie::{FireIntent, ZombieWorld};
 
@@ -104,12 +108,20 @@ impl ServerMetrics {
 }
 
 #[derive(Clone)]
+pub struct CachedLoadout {
+    pub combined: CombinedLoadout,
+    pub permitted_weapons: HashSet<String>,
+    pub bag_slots: u32,
+}
+
+#[derive(Clone)]
 pub struct ConnectedSession {
     pub conn_id: Uuid,
     pub account_id: AccountId,
     pub username: String,
     pub primary_tag: Option<String>,
     pub staff_tag: Option<String>,
+    pub loadout: CachedLoadout,
     pub connected_at: Instant,
     pub tx: mpsc::Sender<ServerMessage>,
 }
@@ -173,12 +185,24 @@ impl GameServerHost {
         let mut commands = CommandEngine::new();
         register_builtin_commands(&mut commands);
 
+        let mut config = config;
+        if let Some(preset_id) = config.sector.sector_preset_id.clone() {
+            if let Some(preset) = content.sectors.get(&preset_id) {
+                config.sector.zone_kind = preset.zone_kind;
+                config.sector.sector_tier = preset.tier;
+                config.sector.loot_multiplier = preset.loot_multiplier;
+                config.sector.loot_drop_chance = preset.loot_drop_chance;
+                config.sector.entry_key_item_id = preset.entry_key_item_id.clone();
+            }
+        }
+
         let mut world = ZombieWorld::new(
             config.gameplay.difficulty,
             config.gameplay.intermission_secs,
             config.gameplay.enable_hive_mind_adaptation,
         );
         world.empty_lobby_grace_secs = config.reconnect_grace_secs as f32;
+        world.safe_zone = config.sector.enabled && config.sector.zone_kind == ZoneKind::SafeZone;
 
         let rate_limiter = TokenBucket::new(
             config.network.rate_limit_per_sec,
@@ -726,6 +750,108 @@ impl GameServerHost {
         })
     }
 
+    async fn resolve_session_loadout(
+        &self,
+        account_id: AccountId,
+        unlocked_inventory_weapons: &[String],
+    ) -> CachedLoadout {
+        let (server_id, enable_rank_mods, base_bag_slots) = {
+            let cfg = self.config.read().await;
+            (
+                cfg.server_id.clone(),
+                cfg.gameplay.enable_rank_gameplay_modifiers,
+                cfg.sector.base_bag_slots,
+            )
+        };
+        let assignments = self
+            .store
+            .list_player_ranks(account_id)
+            .await
+            .unwrap_or_default();
+        let owned_items = self
+            .store
+            .list_items(account_id, None)
+            .await
+            .unwrap_or_default();
+        let now = Utc::now();
+
+        let (rank_loadout, permitted_by_rank) = {
+            let reg = self.ranks.read().await;
+            let content = self.content.read().await;
+            let rl = if enable_rank_mods {
+                reg.resolve_gameplay_loadout(&assignments, now, &server_id)
+            } else {
+                zs_core::EffectiveLoadoutStats::default()
+            };
+            let mut perms = HashSet::new();
+            for (wid, wdef) in &content.weapons {
+                if let Some(req_perm) = &wdef.required_permission {
+                    if reg.has_permission(&assignments, req_perm, now, &server_id) {
+                        perms.insert(wid.clone());
+                    }
+                }
+            }
+            (rl, perms)
+        };
+
+        let combined = {
+            let content = self.content.read().await;
+            resolve_combined_loadout(
+                &rank_loadout,
+                &owned_items,
+                &content.items,
+                base_bag_slots,
+                unlocked_inventory_weapons,
+            )
+        };
+
+        let mut permitted_weapons = permitted_by_rank;
+        for wid in &combined.equipped_weapons {
+            permitted_weapons.insert(wid.clone());
+        }
+        let bag_slots = combined.bag_slots;
+
+        CachedLoadout {
+            combined,
+            permitted_weapons,
+            bag_slots,
+        }
+    }
+
+    pub async fn refresh_player_loadout(&self, account_id: AccountId) {
+        let is_online = self.sessions.read().await.contains_key(&account_id);
+        if !is_online {
+            return;
+        }
+        let unlocked = self
+            .store
+            .get_inventory(account_id)
+            .await
+            .map(|inv| inv.unlocked_weapons)
+            .unwrap_or_default();
+        let cached = self.resolve_session_loadout(account_id, &unlocked).await;
+
+        {
+            let mut world = self.world.write().await;
+            world.apply_player_loadout(
+                account_id,
+                cached.combined.stats.max_hp,
+                cached.combined.stats.move_speed_multiplier,
+                cached.combined.stats.damage_resistance,
+                Some(&cached.combined.stats.starting_weapon),
+                true,
+            );
+            world.set_weapon_damage_multiplier(
+                account_id,
+                cached.combined.weapon_damage_multiplier,
+            );
+        }
+
+        if let Some(sess) = self.sessions.write().await.get_mut(&account_id) {
+            sess.loadout = cached;
+        }
+    }
+
     pub async fn authenticate_connection(
         &self,
         token: &str,
@@ -756,14 +882,13 @@ impl GameServerHost {
             return Err(CoreError::Unauthorized("session revoked or unknown".into()));
         }
 
-        let (server_id, tick_rate_hz, max_players, grace_secs, enable_rank_mods) = {
+        let (server_id, tick_rate_hz, max_players, grace_secs) = {
             let cfg = self.config.read().await;
             (
                 cfg.server_id.clone(),
                 cfg.tick_rate_hz,
                 cfg.max_players,
                 cfg.reconnect_grace_secs,
-                cfg.gameplay.enable_rank_gameplay_modifiers,
             )
         };
 
@@ -797,17 +922,9 @@ impl GameServerHost {
         };
         let resumed = recovered.is_some();
 
-        let loadout = if enable_rank_mods {
-            let assignments = self
-                .store
-                .list_player_ranks(claims.account_id)
-                .await
-                .unwrap_or_default();
-            let reg = self.ranks.read().await;
-            reg.resolve_gameplay_loadout(&assignments, Utc::now(), &server_id)
-        } else {
-            zs_core::EffectiveLoadoutStats::default()
-        };
+        let cached_loadout = self
+            .resolve_session_loadout(claims.account_id, &card.inventory.unlocked_weapons)
+            .await;
 
         {
             let mut world = self.world.write().await;
@@ -819,11 +936,15 @@ impl GameServerHost {
             );
             world.apply_player_loadout(
                 claims.account_id,
-                loadout.max_hp,
-                loadout.move_speed_multiplier,
-                loadout.damage_resistance,
-                Some(&loadout.starting_weapon),
+                cached_loadout.combined.stats.max_hp,
+                cached_loadout.combined.stats.move_speed_multiplier,
+                cached_loadout.combined.stats.damage_resistance,
+                Some(&cached_loadout.combined.stats.starting_weapon),
                 resumed,
+            );
+            world.set_weapon_damage_multiplier(
+                claims.account_id,
+                cached_loadout.combined.weapon_damage_multiplier,
             );
             if let Some(entry) = recovered {
                 if let Some(p) = world.players.get_mut(&claims.account_id) {
@@ -849,6 +970,7 @@ impl GameServerHost {
                     username: card.username.clone(),
                     primary_tag,
                     staff_tag,
+                    loadout: cached_loadout,
                     connected_at: Instant::now(),
                     tx,
                 },
@@ -996,37 +1118,28 @@ impl GameServerHost {
                     claim_headshot,
                     client_seq: seq,
                 };
-                let (server_id, enable_rank_mods) = {
-                    let cfg = self.config.read().await;
-                    (
-                        cfg.server_id.clone(),
-                        cfg.gameplay.enable_rank_gameplay_modifiers,
-                    )
+                // Read cached loadout from the active session (zero DB queries per shot).
+                let (bypass_level, has_perm_for_weapon, bag_slots) = {
+                    let sessions = self.sessions.read().await;
+                    if let Some(sess) = sessions.get(&account_id) {
+                        let granted = sess
+                            .loadout
+                            .combined
+                            .equipped_weapons
+                            .iter()
+                            .any(|w| w == &intent.weapon_id);
+                        let permitted = sess.loadout.permitted_weapons.contains(&intent.weapon_id);
+                        (granted, granted || permitted, sess.loadout.bag_slots)
+                    } else {
+                        (false, false, 8)
+                    }
                 };
-                let content = self.content.read().await;
-                let mut bypass_level = false;
-                if let Some(weapon_def) = content.weapons.get(&intent.weapon_id) {
-                    if enable_rank_mods || weapon_def.required_permission.is_some() {
-                        let assignments = self
-                            .store
-                            .list_player_ranks(account_id)
-                            .await
-                            .unwrap_or_default();
-                        let now = Utc::now();
-                        let reg = self.ranks.read().await;
-                        let granted_by_rank = if enable_rank_mods {
-                            reg.resolve_gameplay_loadout(&assignments, now, &server_id)
-                                .granted_weapons
-                                .iter()
-                                .any(|w| w == &intent.weapon_id)
-                        } else {
-                            false
-                        };
-                        bypass_level = granted_by_rank;
+
+                let hit = {
+                    let content = self.content.read().await;
+                    if let Some(weapon_def) = content.weapons.get(&intent.weapon_id) {
                         if let Some(req_perm) = &weapon_def.required_permission {
-                            let has_perm =
-                                reg.has_permission(&assignments, req_perm, now, &server_id);
-                            if !has_perm && !granted_by_rank {
+                            if !has_perm_for_weapon {
                                 return Some(ServerMessage::Error {
                                     message: format!(
                                         "weapon `{}` requires permission `{req_perm}`",
@@ -1036,8 +1149,6 @@ impl GameServerHost {
                             }
                         }
                     }
-                }
-                let hit = {
                     let mut world = self.world.write().await;
                     world.process_fire_intent_with_access(&intent, &content, bypass_level)
                 };
@@ -1047,12 +1158,13 @@ impl GameServerHost {
                         let mut xp_outcome = None;
                         if hit_outcome.killed {
                             self.metrics.combat_kills_total.inc();
-                            let (server_id, diff_mult, global_mult) = {
+                            let (server_id, diff_mult, global_mult, sector_cfg) = {
                                 let cfg = self.config.read().await;
                                 (
                                     cfg.server_id.clone(),
                                     cfg.gameplay.difficulty.xp_multiplier(),
                                     cfg.gameplay.global_xp_multiplier,
+                                    cfg.sector.clone(),
                                 )
                             };
                             let (granted, mult, anti_farm) =
@@ -1097,6 +1209,109 @@ impl GameServerHost {
                                     tracing::warn!(%account_id, "failed to record kill XP: {e}");
                                 }
                                 xp_outcome = Some(outcome);
+                            }
+
+                            if sector_cfg.enabled
+                                && sector_cfg.zone_kind == ZoneKind::QuarantineSector
+                            {
+                                let is_boss = hit_outcome.archetype_id == "APEX_STRAIN";
+                                let cash = calculate_kill_cash(
+                                    hit_outcome.archetype_xp,
+                                    hit_outcome.headshot,
+                                    sector_cfg.loot_multiplier,
+                                    hit_outcome.mutation_xp_mult,
+                                    is_boss,
+                                );
+                                let src = if is_boss {
+                                    CurrencySource::BossDrop
+                                } else {
+                                    CurrencySource::KillDrop
+                                };
+                                let _ = self
+                                    .store
+                                    .adjust_currency(
+                                        hit_outcome.event_id,
+                                        account_id,
+                                        &server_id,
+                                        src,
+                                        0,
+                                        cash,
+                                    )
+                                    .await;
+
+                                let dropped = {
+                                    let content = self.content.read().await;
+                                    roll_loot_drop(
+                                        &content.items,
+                                        sector_cfg.sector_tier,
+                                        is_boss,
+                                        sector_cfg.loot_drop_chance,
+                                    )
+                                    .and_then(|(item_id, qty)| {
+                                        content
+                                            .items
+                                            .get(&item_id)
+                                            .cloned()
+                                            .map(|def| (def, qty))
+                                    })
+                                };
+
+                                let mut notice = if is_boss {
+                                    Some(format!("BOSS ELIMINATED: +${cash} carried cash"))
+                                } else {
+                                    None
+                                };
+
+                                if let Some((def, qty)) = dropped {
+                                    let bag = self
+                                        .store
+                                        .list_items(account_id, Some(ItemLocation::Bag))
+                                        .await
+                                        .unwrap_or_default();
+                                    let can_stack = bag
+                                        .iter()
+                                        .any(|i| i.item_id == def.id && i.quantity < def.max_stack);
+                                    if can_stack || (bag.len() as u32) < bag_slots {
+                                        if self
+                                            .store
+                                            .add_item(
+                                                account_id,
+                                                &def.id,
+                                                qty,
+                                                ItemLocation::Bag,
+                                                def.max_durability,
+                                                def.max_stack,
+                                            )
+                                            .await
+                                            .is_ok()
+                                        {
+                                            let loot_msg = format!(
+                                                "Looted {qty}x {} (+${cash} carried)",
+                                                def.display_name
+                                            );
+                                            notice = Some(loot_msg);
+                                        }
+                                    } else {
+                                        notice = Some(format!(
+                                            "Bag full ({}/{} slots)! Missed {}x {}",
+                                            bag.len(),
+                                            bag_slots,
+                                            qty,
+                                            def.display_name
+                                        ));
+                                    }
+                                }
+
+                                if let Some(msg) = notice {
+                                    if let Some(sess) =
+                                        self.sessions.read().await.get(&account_id).cloned()
+                                    {
+                                        let _ = sess.tx.try_send(ServerMessage::Announcement {
+                                            actor: "LOOT".into(),
+                                            message: msg,
+                                        });
+                                    }
+                                }
                             }
                         }
                         Some(ServerMessage::CombatResult {
@@ -1151,6 +1366,38 @@ impl GameServerHost {
                         message: format!("unknown target server `{target_server_id}`"),
                     });
                 };
+
+                // Optional keycard gate configured in config/content/sectors.toml
+                let required_key = {
+                    let cfg = self.config.read().await;
+                    if cfg.sector.enabled {
+                        self.content
+                            .read()
+                            .await
+                            .sectors
+                            .get(&target.server_id)
+                            .and_then(|s| s.entry_key_item_id.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(key_id) = required_key {
+                    let items = self
+                        .store
+                        .list_items(account_id, None)
+                        .await
+                        .unwrap_or_default();
+                    let has_key = items.iter().any(|i| i.item_id == key_id && i.quantity > 0);
+                    if !has_key {
+                        return Some(ServerMessage::Error {
+                            message: format!(
+                                "access denied: sector `{}` requires keycard `{key_id}`",
+                                target.server_id
+                            ),
+                        });
+                    }
+                }
+
                 let from_id = self.config.read().await.server_id.clone();
                 let public_endpoint = std::env::var("AEGIS_PUBLIC_ENDPOINT")
                     .ok()
@@ -1376,7 +1623,10 @@ impl GameServerHost {
                     }
 
                     for dead_id in events.player_deaths {
-                        let server_id = self.config.read().await.server_id.clone();
+                        let (server_id, sector_cfg) = {
+                            let cfg = self.config.read().await;
+                            (cfg.server_id.clone(), cfg.sector.clone())
+                        };
                         if let Ok(stats) = self.store.get_progression(dead_id).await {
                             let delta = PlayerStats { deaths: 1, ..Default::default() };
                             let _ = self.store.record_xp_and_stats(
@@ -1390,6 +1640,80 @@ impl GameServerHost {
                                 1.0,
                                 &delta,
                             ).await;
+                        }
+                        if sector_cfg.enabled
+                            && sector_cfg.zone_kind == ZoneKind::QuarantineSector
+                        {
+                            let wallet = self
+                                .store
+                                .get_wallet(
+                                    dead_id,
+                                    sector_cfg.base_stash_slots,
+                                    sector_cfg.starting_banked_cash,
+                                )
+                                .await;
+                            let bag_items = self
+                                .store
+                                .list_items(dead_id, Some(ItemLocation::Bag))
+                                .await
+                                .unwrap_or_default();
+                            if let Ok(w) = wallet {
+                                let durability_loss: i32 = 8;
+                                let repair_flat =
+                                    (durability_loss as i64) * sector_cfg.repair_cost_per_point;
+                                let (cash_lost, repair_fee, lost_items) = compute_death_loss(
+                                    sector_cfg.death_penalty_mode,
+                                    w.carried_cash,
+                                    sector_cfg.death_carried_loss_pct,
+                                    &bag_items,
+                                    sector_cfg.death_bag_loss_pct,
+                                    repair_flat,
+                                );
+                                let bag_losses: Vec<(Uuid, u32)> = lost_items
+                                    .iter()
+                                    .map(|(inst, _, qty)| (*inst, *qty))
+                                    .collect();
+                                if self
+                                    .store
+                                    .apply_death_penalty(
+                                        dead_id,
+                                        &server_id,
+                                        cash_lost,
+                                        repair_fee,
+                                        &bag_losses,
+                                        durability_loss,
+                                    )
+                                    .await
+                                    .is_ok()
+                                {
+                                    self.refresh_player_loadout(dead_id).await;
+                                    let lost_summary = if lost_items.is_empty() {
+                                        "0 bag items".to_string()
+                                    } else {
+                                        lost_items
+                                            .iter()
+                                            .map(|(_, id, q)| format!("{q}x {id}"))
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
+                                    };
+                                    let msg = match sector_cfg.death_penalty_mode {
+                                        zs_core::DeathPenaltyMode::CarriedPercent => format!(
+                                            "DOWNED! Lost ${cash_lost} carried cash, {lost_summary}, and {durability_loss} gear durability."
+                                        ),
+                                        zs_core::DeathPenaltyMode::RepairFeeOnly => format!(
+                                            "DOWNED! Repair fee ${repair_fee} billed to bank and {durability_loss} gear durability lost."
+                                        ),
+                                    };
+                                    if let Some(sess) =
+                                        self.sessions.read().await.get(&dead_id).cloned()
+                                    {
+                                        let _ = sess.tx.try_send(ServerMessage::Announcement {
+                                            actor: "SECTOR".into(),
+                                            message: msg,
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -1532,13 +1856,51 @@ impl ServerControlBridge for GameServerHost {
         let new_pack = ContentPack::load_from_dir(content_dir)?;
         let new_ranks =
             RankRegistry::from_definitions(new_pack.ranks.clone(), new_pack.synergies.clone())?;
+
+        // Re-apply sector preset if configured
+        let safe_zone = {
+            let mut cfg = self.config.write().await;
+            if let Some(preset_id) = cfg.sector.sector_preset_id.clone() {
+                if let Some(preset) = new_pack.sectors.get(&preset_id) {
+                    cfg.sector.zone_kind = preset.zone_kind;
+                    cfg.sector.sector_tier = preset.tier;
+                    cfg.sector.loot_multiplier = preset.loot_multiplier;
+                    cfg.sector.loot_drop_chance = preset.loot_drop_chance;
+                    cfg.sector.entry_key_item_id = preset.entry_key_item_id.clone();
+                }
+            }
+            cfg.sector.enabled && cfg.sector.zone_kind == ZoneKind::SafeZone
+        };
+
         *self.ranks.write().await = new_ranks;
         *self.content.write().await = new_pack;
-        Ok("Reloaded content packs and rank registry successfully.".to_string())
+        self.world.write().await.safe_zone = safe_zone;
+
+        let online_ids: Vec<AccountId> = self.sessions.read().await.keys().copied().collect();
+        for id in online_ids {
+            self.refresh_player_loadout(id).await;
+        }
+        Ok("Reloaded content packs, sectors, rank registry, and online loadouts.".to_string())
     }
 
     async fn request_shutdown(&self, reason: &str) {
         tracing::warn!("server shutdown requested: {reason}");
         let _ = self.shutdown_tx.send(true);
+    }
+
+    async fn refresh_player_loadout(&self, account_id: AccountId) {
+        GameServerHost::refresh_player_loadout(self, account_id).await;
+    }
+
+    async fn heal_player(&self, account_id: AccountId, amount: f32) -> Option<f32> {
+        self.world.write().await.heal_player(account_id, amount)
+    }
+
+    async fn sector_config(&self) -> zs_core::SectorConfig {
+        self.config.read().await.sector.clone()
+    }
+
+    async fn content_items(&self) -> HashMap<String, zs_core::ItemDefinition> {
+        self.content.read().await.items.clone()
     }
 }

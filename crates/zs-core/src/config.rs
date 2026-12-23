@@ -64,6 +64,127 @@ pub enum DatabaseBackend {
     Postgres,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneKind {
+    SafeZone,
+    QuarantineSector,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeathPenaltyMode {
+    CarriedPercent,
+    RepairFeeOnly,
+}
+
+fn default_sector_tier() -> u32 {
+    1
+}
+fn default_carried_loss_pct() -> f32 {
+    0.40
+}
+fn default_bag_loss_pct() -> f32 {
+    0.35
+}
+fn default_bag_slots() -> u32 {
+    8
+}
+fn default_stash_slots() -> u32 {
+    32
+}
+fn default_repair_cost_per_point() -> i64 {
+    2
+}
+fn default_loot_drop_chance() -> f32 {
+    0.30
+}
+fn default_zone_kind() -> ZoneKind {
+    ZoneKind::QuarantineSector
+}
+fn default_death_penalty_mode() -> DeathPenaltyMode {
+    DeathPenaltyMode::CarriedPercent
+}
+fn default_one_f32() -> f32 {
+    1.0
+}
+
+fn default_true_sec() -> bool {
+    true
+}
+fn default_starting_cash() -> i64 {
+    250
+}
+fn default_market_fee_pct() -> f32 {
+    0.05
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SectorConfig {
+    /// Master toggle for open-sector economy, cash drops, loot, shop, trade, and market.
+    #[serde(default = "default_true_sec")]
+    pub enabled: bool,
+    /// Optional preset ID matching `config/content/sectors.toml`.
+    #[serde(default)]
+    pub sector_preset_id: Option<String>,
+    #[serde(default = "default_zone_kind")]
+    pub zone_kind: ZoneKind,
+    #[serde(default = "default_sector_tier")]
+    pub sector_tier: u32,
+    #[serde(default = "default_one_f32")]
+    pub loot_multiplier: f32,
+    #[serde(default = "default_loot_drop_chance")]
+    pub loot_drop_chance: f32,
+    #[serde(default = "default_death_penalty_mode")]
+    pub death_penalty_mode: DeathPenaltyMode,
+    /// Fraction [0.0..=1.0] of carried_cash lost on death in `carried_percent` mode.
+    #[serde(default = "default_carried_loss_pct")]
+    pub death_carried_loss_pct: f32,
+    /// Fraction [0.0..=1.0] of bag items lost on death in `carried_percent` mode.
+    #[serde(default = "default_bag_loss_pct")]
+    pub death_bag_loss_pct: f32,
+    #[serde(default = "default_bag_slots")]
+    pub base_bag_slots: u32,
+    #[serde(default = "default_stash_slots")]
+    pub base_stash_slots: u32,
+    #[serde(default = "default_starting_cash")]
+    pub starting_banked_cash: i64,
+    #[serde(default = "default_repair_cost_per_point")]
+    pub repair_cost_per_point: i64,
+    #[serde(default = "default_market_fee_pct")]
+    pub market_fee_pct: f32,
+    #[serde(default = "default_true_sec")]
+    pub allow_trade: bool,
+    #[serde(default = "default_true_sec")]
+    pub allow_market: bool,
+    #[serde(default)]
+    pub entry_key_item_id: Option<String>,
+}
+
+impl Default for SectorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sector_preset_id: None,
+            zone_kind: ZoneKind::QuarantineSector,
+            sector_tier: 1,
+            loot_multiplier: 1.0,
+            loot_drop_chance: 0.30,
+            death_penalty_mode: DeathPenaltyMode::CarriedPercent,
+            death_carried_loss_pct: 0.40,
+            death_bag_loss_pct: 0.35,
+            base_bag_slots: 8,
+            base_stash_slots: 32,
+            starting_banked_cash: 250,
+            repair_cost_per_point: 2,
+            market_fee_pct: 0.05,
+            allow_trade: true,
+            allow_market: true,
+            entry_key_item_id: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
     pub server_id: String,
@@ -78,6 +199,8 @@ pub struct ServerConfig {
     pub database: DatabaseConfig,
     pub network: NetworkConfig,
     pub gameplay: GameplayConfig,
+    #[serde(default)]
+    pub sector: SectorConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +298,7 @@ impl Default for ServerConfig {
                 rate_limit_burst: 60.0,
             },
             gameplay: GameplayConfig::default(),
+            sector: SectorConfig::default(),
         }
     }
 }
@@ -226,6 +350,23 @@ impl ServerConfig {
         {
             return Err(CoreError::Config(
                 "global_xp_multiplier must be > 0 and <= max_xp_multiplier_cap".into(),
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.sector.death_carried_loss_pct)
+            || !(0.0..=1.0).contains(&self.sector.death_bag_loss_pct)
+        {
+            return Err(CoreError::Config(
+                "sector death loss percentages must be between 0.0 and 1.0".into(),
+            ));
+        }
+        if self.sector.loot_multiplier <= 0.0 {
+            return Err(CoreError::Config(
+                "sector.loot_multiplier must be > 0".into(),
+            ));
+        }
+        if !(0.0..=0.5).contains(&self.sector.market_fee_pct) {
+            return Err(CoreError::Config(
+                "sector.market_fee_pct must be between 0.0 and 0.5".into(),
             ));
         }
         Ok(())

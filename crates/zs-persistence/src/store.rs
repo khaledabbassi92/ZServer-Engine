@@ -6,7 +6,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 use zs_core::{AccountId, CoreResult, SessionId};
-use zs_progression::{PlayerInventoryFoundation, PlayerStats, XpSource};
+use zs_progression::{
+    CurrencySource, ExtractOutcome, ItemLocation, MarketListing, PlayerInventoryFoundation,
+    PlayerItem, PlayerStats, PlayerWallet, TradeOffer, XpSource,
+};
 use zs_ranks::{PlayerRankAssignment, RankAuditEntry};
 
 // `record_xp_and_stats` mirrors one ledger row plus stat deltas; grouping its arguments into a
@@ -182,4 +185,129 @@ pub trait PlatformStore: Send + Sync {
 
     async fn upsert_server_instance(&self, record: &ServerInstanceRecord) -> CoreResult<()>;
     async fn list_server_instances(&self) -> CoreResult<Vec<ServerInstanceRecord>>;
+
+    // --- Open-sector economy, items, extraction, death penalty, market & trading ---
+    async fn get_wallet(
+        &self,
+        account_id: AccountId,
+        base_stash_slots: u32,
+        starting_cash: i64,
+    ) -> CoreResult<PlayerWallet>;
+    async fn adjust_currency(
+        &self,
+        event_id: Uuid,
+        account_id: AccountId,
+        server_id: &str,
+        source: CurrencySource,
+        delta_banked: i64,
+        delta_carried: i64,
+    ) -> CoreResult<bool>;
+    async fn bank_transfer(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+        to_bank: bool,
+        amount: i64,
+    ) -> CoreResult<PlayerWallet>;
+    async fn extract_to_safe_zone(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+    ) -> CoreResult<ExtractOutcome>;
+    async fn list_items(
+        &self,
+        account_id: AccountId,
+        location: Option<ItemLocation>,
+    ) -> CoreResult<Vec<PlayerItem>>;
+    async fn add_item(
+        &self,
+        account_id: AccountId,
+        item_id: &str,
+        quantity: u32,
+        location: ItemLocation,
+        max_durability: i32,
+        max_stack: u32,
+    ) -> CoreResult<PlayerItem>;
+    async fn consume_item(
+        &self,
+        account_id: AccountId,
+        item_id: &str,
+        quantity: u32,
+    ) -> CoreResult<bool>;
+    async fn equip_item(
+        &self,
+        account_id: AccountId,
+        instance_id: Uuid,
+        slot: &str,
+    ) -> CoreResult<()>;
+    async fn shop_buy_item(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+        item_id: &str,
+        qty: u32,
+        unit_price: i64,
+        dest: ItemLocation,
+        max_durability: i32,
+        max_stack: u32,
+    ) -> CoreResult<(PlayerItem, i64)>;
+    async fn shop_sell_item(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+        instance_id: Uuid,
+        qty: u32,
+        unit_price: i64,
+    ) -> CoreResult<i64>;
+    async fn repair_equipped_items(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+        cost_per_point: i64,
+    ) -> CoreResult<(i32, i64)>;
+    async fn apply_death_penalty(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+        carried_cash_lost: i64,
+        banked_repair_fee: i64,
+        bag_losses: &[(Uuid, u32)],
+        durability_loss: i32,
+    ) -> CoreResult<()>;
+    async fn list_market_listings(&self, limit: i64) -> CoreResult<Vec<MarketListing>>;
+    async fn create_market_listing(
+        &self,
+        seller_id: AccountId,
+        instance_id: Uuid,
+        price_cash: i64,
+    ) -> CoreResult<MarketListing>;
+    async fn cancel_market_listing(
+        &self,
+        seller_id: AccountId,
+        listing_id: Uuid,
+    ) -> CoreResult<()>;
+    async fn buy_market_listing(
+        &self,
+        buyer_id: AccountId,
+        server_id: &str,
+        listing_id: Uuid,
+        fee_pct: f32,
+    ) -> CoreResult<MarketListing>;
+    async fn create_trade_offer(
+        &self,
+        from_id: AccountId,
+        to_id: AccountId,
+        offered_cash: i64,
+        requested_cash: i64,
+        offered_item: Option<Uuid>,
+        requested_item: Option<Uuid>,
+    ) -> CoreResult<TradeOffer>;
+    async fn list_trade_offers(&self, account_id: AccountId) -> CoreResult<Vec<TradeOffer>>;
+    async fn respond_trade_offer(
+        &self,
+        actor_id: AccountId,
+        server_id: &str,
+        trade_id: Uuid,
+        accept: bool,
+    ) -> CoreResult<TradeOffer>;
 }

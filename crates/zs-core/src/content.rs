@@ -237,6 +237,108 @@ pub struct WeaponsContentFile {
     pub weapons: Vec<WeaponDefinition>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemCategory {
+    Weapon,
+    Armor,
+    Backpack,
+    Consumable,
+    Keycard,
+    WeaponMod,
+    Loot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemModifiers {
+    #[serde(default)]
+    pub max_hp_bonus: f32,
+    #[serde(default)]
+    pub damage_resistance: f32,
+    #[serde(default = "default_one")]
+    pub move_speed_multiplier: f32,
+    #[serde(default = "default_one")]
+    pub weapon_damage_multiplier: f32,
+    #[serde(default)]
+    pub bag_slots_bonus: u32,
+    #[serde(default)]
+    pub heal_amount: f32,
+}
+
+impl Default for ItemModifiers {
+    fn default() -> Self {
+        Self {
+            max_hp_bonus: 0.0,
+            damage_resistance: 0.0,
+            move_speed_multiplier: 1.0,
+            weapon_damage_multiplier: 1.0,
+            bag_slots_bonus: 0,
+            heal_amount: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemDefinition {
+    pub id: String,
+    pub display_name: String,
+    pub category: ItemCategory,
+    #[serde(default)]
+    pub weapon_id: Option<String>,
+    #[serde(default)]
+    pub buy_price: i64,
+    #[serde(default)]
+    pub sell_price: i64,
+    #[serde(default = "default_stack_one")]
+    pub max_stack: u32,
+    #[serde(default)]
+    pub max_durability: i32,
+    #[serde(default)]
+    pub loot_weight: u32,
+    #[serde(default = "default_tier_one")]
+    pub min_sector_tier: u32,
+    #[serde(default)]
+    pub modifiers: ItemModifiers,
+    #[serde(default)]
+    pub description: String,
+}
+
+fn default_stack_one() -> u32 {
+    1
+}
+fn default_tier_one() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ItemsContentFile {
+    #[serde(default)]
+    pub items: Vec<ItemDefinition>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SectorDefinition {
+    pub id: String,
+    pub display_name: String,
+    pub zone_kind: crate::config::ZoneKind,
+    #[serde(default)]
+    pub tier: u32,
+    #[serde(default)]
+    pub loot_multiplier: f32,
+    #[serde(default)]
+    pub loot_drop_chance: f32,
+    #[serde(default)]
+    pub entry_key_item_id: Option<String>,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SectorsContentFile {
+    #[serde(default)]
+    pub sectors: Vec<SectorDefinition>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ContentPack {
     pub ranks: Vec<RankDefinition>,
@@ -245,6 +347,8 @@ pub struct ContentPack {
     pub mutations: Vec<MutationDefinition>,
     pub waves: WavesContentFile,
     pub weapons: HashMap<String, WeaponDefinition>,
+    pub items: HashMap<String, ItemDefinition>,
+    pub sectors: HashMap<String, SectorDefinition>,
 }
 
 impl ContentPack {
@@ -255,6 +359,18 @@ impl ContentPack {
         let zombies_file: ZombiesContentFile = load_toml(dir.join("zombies.toml"))?;
         let waves_file: WavesContentFile = load_toml(dir.join("waves.toml"))?;
         let weapons_file: WeaponsContentFile = load_toml(dir.join("weapons.toml"))?;
+        let items_path = dir.join("items.toml");
+        let items_file: ItemsContentFile = if items_path.exists() {
+            load_toml(items_path)?
+        } else {
+            ItemsContentFile::default()
+        };
+        let sectors_path = dir.join("sectors.toml");
+        let sectors_file: SectorsContentFile = if sectors_path.exists() {
+            load_toml(sectors_path)?
+        } else {
+            SectorsContentFile::default()
+        };
 
         let mut ranks = Vec::new();
         for mut r in ranks_file.player_identity_ranks {
@@ -276,6 +392,16 @@ impl ContentPack {
             .into_iter()
             .map(|w| (w.id.clone(), w))
             .collect();
+        let items = items_file
+            .items
+            .into_iter()
+            .map(|i| (i.id.clone(), i))
+            .collect();
+        let sectors = sectors_file
+            .sectors
+            .into_iter()
+            .map(|s| (s.id.clone(), s))
+            .collect();
 
         let pack = Self {
             ranks,
@@ -284,6 +410,8 @@ impl ContentPack {
             mutations: zombies_file.mutations,
             waves: waves_file,
             weapons,
+            items,
+            sectors,
         };
         pack.validate()?;
         Ok(pack)
@@ -305,6 +433,38 @@ impl ContentPack {
         }
         for syn in &self.synergies {
             validate_modifiers(&format!("synergy `{}`", syn.id), &syn.modifiers, &self.weapons)?;
+        }
+        for item in self.items.values() {
+            if item.buy_price < 0 || item.sell_price < 0 {
+                return Err(CoreError::Config(format!(
+                    "item `{}` prices must be non-negative",
+                    item.id
+                )));
+            }
+            if item.max_stack == 0 {
+                return Err(CoreError::Config(format!(
+                    "item `{}` max_stack must be >= 1",
+                    item.id
+                )));
+            }
+            if let Some(wid) = &item.weapon_id {
+                if !self.weapons.contains_key(wid) {
+                    return Err(CoreError::Config(format!(
+                        "item `{}` references unknown weapon_id `{wid}`",
+                        item.id
+                    )));
+                }
+            }
+        }
+        for sector in self.sectors.values() {
+            if let Some(key_id) = &sector.entry_key_item_id {
+                if !self.items.contains_key(key_id) {
+                    return Err(CoreError::Config(format!(
+                        "sector `{}` references unknown entry_key_item_id `{key_id}`",
+                        sector.id
+                    )));
+                }
+            }
         }
         Ok(())
     }

@@ -29,4 +29,14 @@ pub trait ServerControlBridge: Send + Sync {
     async fn world_snapshot(&self) -> WorldSnapshot;
     async fn reload_content(&self) -> CoreResult<String>;
     async fn request_shutdown(&self, reason: &str);
+    async fn refresh_player_loadout(&self, _account_id: AccountId) {}
+    async fn heal_player(&self, _account_id: AccountId, _amount: f32) -> Option<f32> {
+        None
+    }
+    async fn sector_config(&self) -> zs_core::SectorConfig {
+        zs_core::SectorConfig::default()
+    }
+    async fn content_items(&self) -> std::collections::HashMap<String, zs_core::ItemDefinition> {
+        std::collections::HashMap::new()
+    }
 }

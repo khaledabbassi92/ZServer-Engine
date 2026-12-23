@@ -1,0 +1,50 @@
+# Aegis Quarantine // Configurable Open-Sector Definitions
+# Reference any sector ID via `server.toml` or transfer tickets.
+
+[[sectors]]
+id = "safe-zone-hub"
+display_name = "SAFE ZONE // CENTRAL HUB"
+zone_kind = "safe_zone"
+tier = 0
+loot_multiplier = 0.0
+loot_drop_chance = 0.0
+description = "Protected trading outpost. Bank cash, gear up, repair, trade, and pick a sector."
+
+[[sectors]]
+id = "sector-01-alpha"
+display_name = "SECTOR-01 // CONTAINMENT ALPHA"
+zone_kind = "quarantine_sector"
+tier = 1
+loot_multiplier = 1.0
+loot_drop_chance = 0.30
+description = "Low-risk quarantine perimeter. Steady salvage and starter drops."
+
+[[sectors]]
+id = "sector-02-bravo"
+display_name = "SECTOR-02 // BIO-LAB BRAVO"
+zone_kind = "quarantine_sector"
+tier = 2
+loot_multiplier = 1.65
+loot_drop_chance = 0.38
+entry_key_item_id = "SECTOR_2_KEY"
+description = "Medium-risk lab corridor. Stronger packs, blackbox drives, and mods."
+
+[[sectors]]
+id = "sector-03-charlie"
+display_name = "SECTOR-03 // INDUSTRIAL CHARLIE"
+zone_kind = "quarantine_sector"
+tier = 3
+loot_multiplier = 2.40
+loot_drop_chance = 0.45
+entry_key_item_id = "SECTOR_3_KEY"
+description = "High-risk breach district. Heavy armor, top packs, and specimen cores."
+
+[[sectors]]
+id = "red-zone-zero"
+display_name = "RED ZONE // PROTOCOL ZERO"
+zone_kind = "quarantine_sector"
+tier = 4
+loot_multiplier = 3.50
+loot_drop_chance = 0.55
+entry_key_item_id = "REDZONE_PASS"
+description = "Extreme-risk containment core. Boss hunts and top-tier loot."

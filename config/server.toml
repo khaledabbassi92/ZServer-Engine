@@ -36,3 +36,22 @@ anti_farm_soft_cap_kills = 45
 intermission_secs = 15
 enable_hive_mind_adaptation = true
 enable_rank_gameplay_modifiers = true
+
+[sector]
+enabled = true
+sector_preset_id = "sector-01-alpha"
+zone_kind = "quarantine_sector"
+sector_tier = 1
+loot_multiplier = 1.0
+loot_drop_chance = 0.30
+death_penalty_mode = "carried_percent"
+death_carried_loss_pct = 0.40
+death_bag_loss_pct = 0.35
+base_bag_slots = 8
+base_stash_slots = 32
+starting_banked_cash = 250
+repair_cost_per_point = 2
+market_fee_pct = 0.05
+allow_trade = true
+allow_market = true
+
