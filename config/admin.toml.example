@@ -1,4 +1,6 @@
-# Example configuration for initial OVERSEER provisioning (copy to config/admin.toml).
+# Independent website admin login configuration (copy to config/admin.toml).
+# Verified directly on /api/v1/admin/login with full unlimited console access
+# (no game account required, no DB seeding, no confirmation prompts).
 # Set AEGIS_ADMIN_CONFIG to point to a custom path if desired.
 #
 # Choose ONE password source:

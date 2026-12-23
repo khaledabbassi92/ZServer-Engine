@@ -4,52 +4,63 @@ use std::process::ExitCode;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tracing_subscriber::EnvFilter;
 use zs_core::{validate_password_len, AdminConfig, ContentPack, ServerConfig};
-use zs_network::{build_router, spawn_quic_listener, AdminProvisionOutcome, GameServerHost};
+use zs_network::{build_router, spawn_quic_listener, GameServerHost};
 use zs_persistence::{hash_password, open_store};
 
 mod demo;
 
-async fn run_admin_provisioning(host: &GameServerHost) -> anyhow::Result<()> {
+async fn load_admin_config(host: &GameServerHost) -> anyhow::Result<()> {
     let admin_config_path = std::env::var("AEGIS_ADMIN_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("config/admin.toml"));
 
     if !admin_config_path.exists() {
-        tracing::info!(
-            "admin config {} not found; skipping admin.toml provisioning",
+        tracing::warn!(
+            "admin config {} not found; website admin login disabled until configured",
             admin_config_path.display()
         );
         return Ok(());
     }
 
     let admin_cfg = AdminConfig::load_from_file(&admin_config_path)?;
-    match host.provision_initial_admin_from_config(&admin_cfg).await? {
-        AdminProvisionOutcome::Disabled => {
-            tracing::info!(
-                "admin.toml provisioning disabled in {}",
-                admin_config_path.display()
-            );
-        }
-        AdminProvisionOutcome::AlreadyClaimed => {
-            tracing::info!(
-                "initial OVERSEER already claimed; existing admin account left untouched"
-            );
-        }
-        AdminProvisionOutcome::NoCredentialsConfigured => {
-            tracing::warn!(
-                "no admin password source configured in {}; set AEGIS_ADMIN_PASSWORD or admin.password_hash to provision initial OVERSEER",
-                admin_config_path.display()
-            );
-        }
-        AdminProvisionOutcome::Provisioned {
-            account_id,
-            username,
-        } => {
-            tracing::info!(
-                "provisioned initial OVERSEER `{username}` ({account_id}) from {}",
-                admin_config_path.display()
-            );
-        }
+    let enabled = admin_cfg.admin.enabled;
+    let username = admin_cfg.admin.username.clone();
+    let env_name = admin_cfg.admin.password_env.trim();
+    let has_env = !env_name.is_empty()
+        && std::env::var(env_name)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .is_some();
+    let has_hash = !admin_cfg.admin.password_hash.trim().is_empty();
+    let has_plain = !admin_cfg.admin.password.is_empty();
+
+    host.set_admin_config(admin_cfg).await;
+
+    if !enabled {
+        tracing::info!(
+            "independent website admin login disabled in {}",
+            admin_config_path.display()
+        );
+    } else if has_env {
+        tracing::info!(
+            "independent website admin `{username}` loaded from {} (using env var password)",
+            admin_config_path.display()
+        );
+    } else if has_hash {
+        tracing::info!(
+            "independent website admin `{username}` loaded from {} (using Argon2 password_hash)",
+            admin_config_path.display()
+        );
+    } else if has_plain {
+        tracing::warn!(
+            "independent website admin `{username}` loaded from {} (using plaintext password; prefer password_env or password_hash in production)",
+            admin_config_path.display()
+        );
+    } else {
+        tracing::warn!(
+            "independent website admin `{username}` enabled in {}, but no password source is configured (set AEGIS_ADMIN_PASSWORD, password_hash, or password)",
+            admin_config_path.display()
+        );
     }
     Ok(())
 }
@@ -117,7 +128,7 @@ async fn main() -> anyhow::Result<ExitCode> {
     let store = open_store(&config.database).await?;
     let host = GameServerHost::new(config.clone(), content, store)?;
     host.startup_integrity_check().await?;
-    run_admin_provisioning(&host).await?;
+    load_admin_config(&host).await?;
     host.publish_heartbeat().await?;
 
     // Start QUIC multiplayer listener

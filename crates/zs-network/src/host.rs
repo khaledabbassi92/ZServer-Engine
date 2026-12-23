@@ -17,8 +17,8 @@ use zs_core::{
     NonceReplayGuard, ServerConfig, TokenBucket, Vec3,
 };
 use zs_persistence::{
-    hash_password, sha256_hex, verify_password, BootstrapState, PlatformStore, PunishmentType,
-    ServerInstanceRecord, TokenAuthority,
+    constant_time_eq, hash_password, sha256_hex, verify_password, AdminSessionClaims,
+    BootstrapState, PlatformStore, PunishmentType, ServerInstanceRecord, TokenAuthority,
 };
 use zs_progression::{PlayerCard, PlayerStats, ProgressionEngine, XpSource};
 use zs_ranks::RankRegistry;
@@ -30,6 +30,16 @@ impl Default for ServerMetrics {
     }
 }
 
+
+/// Identity metadata returned for an independent `config/admin.toml` web admin session.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AdminSessionInfo {
+    pub username: String,
+    pub display_name: String,
+    pub role_id: String,
+    pub expires_at: chrono::DateTime<Utc>,
+    pub source: &'static str,
+}
 
 /// Result of running initial OVERSEER provisioning from `admin.toml` on startup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +134,7 @@ pub struct GameServerHost {
     pub server_id: String,
     pub display_name: String,
     pub config: RwLock<ServerConfig>,
+    pub admin_config: RwLock<AdminConfig>,
     pub content: RwLock<ContentPack>,
     pub store: Arc<dyn PlatformStore>,
     pub tokens: TokenAuthority,
@@ -183,6 +194,7 @@ impl GameServerHost {
             server_id,
             display_name,
             config: RwLock::new(config),
+            admin_config: RwLock::new(AdminConfig::default()),
             content: RwLock::new(content),
             store,
             tokens,
@@ -446,6 +458,127 @@ impl GameServerHost {
         } else {
             Err(CoreError::Forbidden(node.to_string()))
         }
+    }
+
+    pub async fn set_admin_config(&self, cfg: AdminConfig) {
+        *self.admin_config.write().await = cfg;
+    }
+
+    pub async fn admin_config_snapshot(&self) -> AdminConfig {
+        self.admin_config.read().await.clone()
+    }
+
+    /// Authenticates a website operator directly against `config/admin.toml`,
+    /// completely independent of the in-game `accounts` and `sessions` tables.
+    pub async fn login_admin_from_config(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> CoreResult<(String, AdminSessionInfo)> {
+        let invalid = || CoreError::Unauthorized("invalid admin credentials".into());
+        let user_trimmed = username.trim();
+        let user_norm = user_trimmed.to_ascii_lowercase();
+        self.check_auth_attempt(&format!("admin_login:{user_norm}"))?;
+        if user_trimmed.is_empty() || password.is_empty() || password.len() > MAX_PASSWORD_LEN {
+            return Err(invalid());
+        }
+
+        let admin = self.admin_config.read().await.admin.clone();
+        if !admin.enabled {
+            return Err(CoreError::Forbidden(
+                "config admin login is disabled in config/admin.toml".into(),
+            ));
+        }
+
+        let expected_user = admin.username.trim();
+        if expected_user.is_empty() {
+            return Err(CoreError::Unauthorized(
+                "admin username is not configured in config/admin.toml".into(),
+            ));
+        }
+
+        let username_ok = constant_time_eq(&user_norm, &expected_user.to_ascii_lowercase());
+
+        let env_name = admin.password_env.trim();
+        let env_password = if !env_name.is_empty() {
+            std::env::var(env_name).ok().filter(|v| !v.is_empty())
+        } else {
+            None
+        };
+
+        let password_ok = if let Some(expected_pw) = env_password {
+            constant_time_eq(password, &expected_pw)
+        } else if !admin.password_hash.trim().is_empty() {
+            let target_hash = if username_ok {
+                admin.password_hash.trim()
+            } else {
+                self.dummy_password_hash.as_str()
+            };
+            self.verify_password_blocking(password, target_hash).await?
+        } else if !admin.password.is_empty() {
+            constant_time_eq(password, &admin.password)
+        } else {
+            return Err(CoreError::Unauthorized(
+                "no admin password source configured in config/admin.toml".into(),
+            ));
+        };
+
+        if !username_ok || !password_ok {
+            return Err(invalid());
+        }
+
+        let display_name = if admin.display_name.trim().is_empty() {
+            expected_user.to_string()
+        } else {
+            admin.display_name.trim().to_string()
+        };
+        let role_id = if admin.role_id.trim().is_empty() {
+            BOOTSTRAP_RANK_ID.to_string()
+        } else {
+            admin.role_id.trim().to_string()
+        };
+        let ttl_secs = self.config.read().await.network.session_ttl_secs;
+        let (token, expires_at) = self.tokens.issue_admin_session_token(
+            expected_user,
+            &display_name,
+            &role_id,
+            ttl_secs,
+        )?;
+        tracing::info!(
+            target: "audit",
+            username = %expected_user,
+            role = %role_id,
+            "config admin signed in via /api/v1/admin/login"
+        );
+        Ok((
+            token,
+            AdminSessionInfo {
+                username: expected_user.to_string(),
+                display_name,
+                role_id,
+                expires_at,
+                source: "admin_config",
+            },
+        ))
+    }
+
+    pub async fn verify_admin_bearer_session(&self, token: &str) -> CoreResult<AdminSessionClaims> {
+        let claims = self.tokens.verify_admin_session_token(token)?;
+        let admin = self.admin_config.read().await.admin.clone();
+        if !admin.enabled {
+            return Err(CoreError::Forbidden(
+                "config admin login is disabled in config/admin.toml".into(),
+            ));
+        }
+        if !constant_time_eq(
+            &claims.username.trim().to_ascii_lowercase(),
+            &admin.username.trim().to_ascii_lowercase(),
+        ) {
+            return Err(CoreError::Unauthorized(
+                "admin session no longer matches config".into(),
+            ));
+        }
+        Ok(claims)
     }
 
     pub async fn verify_bearer_session(&self, token: &str) -> CoreResult<(AccountId, String)> {

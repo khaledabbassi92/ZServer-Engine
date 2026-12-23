@@ -12,11 +12,23 @@ use zs_core::{AccountId, CoreError, CoreResult, SessionId};
 
 type HmacSha256 = Hmac<Sha256>;
 
+pub const ADMIN_TOKEN_KIND: &str = "config_admin";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedSessionClaims {
     pub session_id: SessionId,
     pub account_id: AccountId,
     pub username: String,
+    pub issued_at: i64,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminSessionClaims {
+    pub kind: String,
+    pub username: String,
+    pub display_name: String,
+    pub role_id: String,
     pub issued_at: i64,
     pub expires_at: i64,
 }
@@ -77,6 +89,38 @@ impl TokenAuthority {
         let claims: SignedSessionClaims = self.verify_json(token)?;
         if claims.expires_at <= Utc::now().timestamp() {
             return Err(CoreError::Unauthorized("session token expired".into()));
+        }
+        Ok(claims)
+    }
+
+    pub fn issue_admin_session_token(
+        &self,
+        username: &str,
+        display_name: &str,
+        role_id: &str,
+        ttl_secs: u64,
+    ) -> CoreResult<(String, DateTime<Utc>)> {
+        let now = Utc::now();
+        let expires_at = now + Duration::seconds(ttl_secs as i64);
+        let claims = AdminSessionClaims {
+            kind: ADMIN_TOKEN_KIND.to_string(),
+            username: username.to_string(),
+            display_name: display_name.to_string(),
+            role_id: role_id.to_string(),
+            issued_at: now.timestamp(),
+            expires_at: expires_at.timestamp(),
+        };
+        let token = self.sign_json(&claims)?;
+        Ok((token, expires_at))
+    }
+
+    pub fn verify_admin_session_token(&self, token: &str) -> CoreResult<AdminSessionClaims> {
+        let claims: AdminSessionClaims = self.verify_json(token)?;
+        if claims.kind != ADMIN_TOKEN_KIND {
+            return Err(CoreError::Unauthorized("invalid admin token kind".into()));
+        }
+        if claims.expires_at <= Utc::now().timestamp() {
+            return Err(CoreError::Unauthorized("admin session token expired".into()));
         }
         Ok(claims)
     }
@@ -167,6 +211,21 @@ pub fn sha256_hex(input: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+pub fn constant_time_eq(a: &str, b: &str) -> bool {
+    let key = b"zserver-constant-time-eq";
+    let Ok(mut mac_a) = HmacSha256::new_from_slice(key) else {
+        return false;
+    };
+    mac_a.update(a.as_bytes());
+    let digest_a = mac_a.finalize().into_bytes();
+
+    let Ok(mut mac_b) = HmacSha256::new_from_slice(key) else {
+        return false;
+    };
+    mac_b.update(b.as_bytes());
+    mac_b.verify_slice(&digest_a).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,5 +245,19 @@ mod tests {
         let verified = auth.verify_session_token(&tok).unwrap();
         assert_eq!(verified.account_id, aid);
         assert_eq!(verified.username, "Vanguard01");
+
+        // Admin tokens and player tokens must never be interchangeable.
+        assert!(auth.verify_admin_session_token(&tok).is_err());
+        let (admin_tok, _) = auth
+            .issue_admin_session_token("kloo", "kloo", "OVERSEER", 600)
+            .unwrap();
+        let admin_claims = auth.verify_admin_session_token(&admin_tok).unwrap();
+        assert_eq!(admin_claims.username, "kloo");
+        assert_eq!(admin_claims.kind, ADMIN_TOKEN_KIND);
+        assert!(auth.verify_session_token(&admin_tok).is_err());
+
+        assert!(constant_time_eq("secret-value", "secret-value"));
+        assert!(!constant_time_eq("secret-value", "secret-other"));
+        assert!(!constant_time_eq("short", "much-longer-value"));
     }
 }

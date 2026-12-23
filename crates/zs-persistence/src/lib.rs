@@ -6,8 +6,8 @@ pub mod sqlite_store;
 pub mod store;
 
 pub use auth::{
-    hash_password, sha256_hex, verify_password, SignedSessionClaims, TokenAuthority,
-    TransferTicketClaims,
+    constant_time_eq, hash_password, sha256_hex, verify_password, AdminSessionClaims,
+    SignedSessionClaims, TokenAuthority, TransferTicketClaims, ADMIN_TOKEN_KIND,
 };
 pub use models::{
     AccountRecord, BootstrapState, CommandAuditRecord, PlayerProfileRecord, PunishmentRecord,

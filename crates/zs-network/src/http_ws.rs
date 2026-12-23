@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use zs_commands::{CommandCaller, CommandSource, ServerControlBridge};
 use zs_core::{AccountId, CoreError};
+use zs_persistence::AdminSessionClaims;
 use zs_ranks::is_staff_restricted_permission;
 
 #[derive(Deserialize)]
@@ -86,6 +87,11 @@ fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
         .filter(|t| !t.is_empty())
 }
 
+enum AdminOrPlayerCaller {
+    ConfigAdmin(AdminSessionClaims),
+    Player(AccountId, String),
+}
+
 async fn authenticate_bearer(
     host: &GameServerHost,
     headers: &HeaderMap,
@@ -97,6 +103,38 @@ async fn authenticate_bearer(
     })?;
     host.verify_bearer_session(token)
         .await
+        .map_err(core_err_to_response)
+}
+
+async fn authenticate_config_admin(
+    host: &GameServerHost,
+    headers: &HeaderMap,
+) -> Result<AdminSessionClaims, Response> {
+    let token = extract_bearer_token(headers).ok_or_else(|| {
+        core_err_to_response(CoreError::Unauthorized(
+            "missing Authorization Bearer token".into(),
+        ))
+    })?;
+    host.verify_admin_bearer_session(token)
+        .await
+        .map_err(core_err_to_response)
+}
+
+async fn authenticate_admin_or_player(
+    host: &GameServerHost,
+    headers: &HeaderMap,
+) -> Result<AdminOrPlayerCaller, Response> {
+    let token = extract_bearer_token(headers).ok_or_else(|| {
+        core_err_to_response(CoreError::Unauthorized(
+            "missing Authorization Bearer token".into(),
+        ))
+    })?;
+    if let Ok(admin) = host.verify_admin_bearer_session(token).await {
+        return Ok(AdminOrPlayerCaller::ConfigAdmin(admin));
+    }
+    host.verify_bearer_session(token)
+        .await
+        .map(|(id, name)| AdminOrPlayerCaller::Player(id, name))
         .map_err(core_err_to_response)
 }
 
@@ -120,6 +158,8 @@ pub fn build_router(host: Arc<GameServerHost>) -> Router {
         .route("/api/v1/auth/me", get(me_handler))
         .route("/api/v1/players/{username}/card", get(player_card_handler))
         .route("/api/v1/ranks/evaluate", post(evaluate_rank_handler))
+        .route("/api/v1/admin/login", post(admin_login_handler))
+        .route("/api/v1/admin/me", get(admin_me_handler))
         .route("/api/v1/admin/overview", get(admin_overview_handler))
         .route("/api/v1/admin/command", post(admin_command_handler))
         .route("/api/v1/admin/verify-staff", post(verify_staff_handler))
@@ -321,14 +361,17 @@ async fn evaluate_rank_handler(
     headers: HeaderMap,
     Json(body): Json<EvaluateRankPayload>,
 ) -> Response {
-    let (actor_id, actor_name) = match authenticate_bearer(&host, &headers).await {
+    let caller = match authenticate_admin_or_player(&host, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    // Anyone may evaluate their own authority; evaluating someone else's is a staff inspection.
-    if !actor_name.eq_ignore_ascii_case(body.username.trim()) {
-        if let Err(e) = host.require_permission(actor_id, "mod.inspect").await {
-            return core_err_to_response(e);
+    // Config admins have unlimited inspection access; players may evaluate only themselves unless
+    // they hold `mod.inspect`.
+    if let AdminOrPlayerCaller::Player(actor_id, actor_name) = caller {
+        if !actor_name.eq_ignore_ascii_case(body.username.trim()) {
+            if let Err(e) = host.require_permission(actor_id, "mod.inspect").await {
+                return core_err_to_response(e);
+            }
         }
     }
     let acct = match host.store.get_account_by_username(&body.username).await {
@@ -369,18 +412,59 @@ async fn evaluate_rank_handler(
     .into_response()
 }
 
+async fn admin_login_handler(
+    State(host): State<Arc<GameServerHost>>,
+    Json(body): Json<AuthPayload>,
+) -> Response {
+    match host
+        .login_admin_from_config(&body.username, &body.password)
+        .await
+    {
+        Ok((token, admin)) => Json(serde_json::json!({
+            "token": token,
+            "admin": admin,
+        }))
+        .into_response(),
+        Err(e) => core_err_to_response(e),
+    }
+}
+
+async fn admin_me_handler(
+    State(host): State<Arc<GameServerHost>>,
+    headers: HeaderMap,
+) -> Response {
+    let claims = match authenticate_config_admin(&host, &headers).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    Json(serde_json::json!({
+        "authenticated": true,
+        "is_staff": true,
+        "staff_priority": 1000,
+        "admin": {
+            "username": claims.username,
+            "display_name": claims.display_name,
+            "role_id": claims.role_id,
+            "expires_at": claims.expires_at,
+            "source": "admin_config",
+        },
+    }))
+    .into_response()
+}
+
 async fn admin_overview_handler(
     State(host): State<Arc<GameServerHost>>,
     headers: HeaderMap,
 ) -> Response {
-    let (actor_id, _) = match authenticate_bearer(&host, &headers).await {
+    let caller = match authenticate_admin_or_player(&host, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    // The overview exposes every account's rank assignments, punishments and the command audit
-    // log: it is a staff inspection surface, not something any signed-in player may read.
-    if let Err(e) = host.require_permission(actor_id, "mod.inspect").await {
-        return core_err_to_response(e);
+    // Config admins have unlimited overview access; game players still need `mod.inspect`.
+    if let AdminOrPlayerCaller::Player(actor_id, _) = caller {
+        if let Err(e) = host.require_permission(actor_id, "mod.inspect").await {
+            return core_err_to_response(e);
+        }
     }
     let accounts = match host.store.list_accounts(100).await {
         Ok(a) => a,
@@ -428,17 +512,23 @@ async fn admin_command_handler(
     headers: HeaderMap,
     Json(body): Json<CommandPayload>,
 ) -> Response {
-    let (account_id, username) = match authenticate_bearer(&host, &headers).await {
-        Ok(v) => v,
+    let caller = match authenticate_admin_or_player(&host, &headers).await {
+        Ok(AdminOrPlayerCaller::ConfigAdmin(admin)) => CommandCaller {
+            account_id: None,
+            label: format!("admin:{}", admin.username),
+            source: CommandSource::Console,
+        },
+        Ok(AdminOrPlayerCaller::Player(account_id, username)) => {
+            if let Err(e) = host.check_rate_limit(&format!("admin_cmd:{account_id}"), 1.0) {
+                return core_err_to_response(e);
+            }
+            CommandCaller {
+                account_id: Some(account_id),
+                label: username,
+                source: CommandSource::AdminApi,
+            }
+        }
         Err(resp) => return resp,
-    };
-    if let Err(e) = host.check_rate_limit(&format!("admin_cmd:{account_id}"), 1.0) {
-        return core_err_to_response(e);
-    }
-    let caller = CommandCaller {
-        account_id: Some(account_id),
-        label: username,
-        source: CommandSource::AdminApi,
     };
     let bridge: Arc<dyn ServerControlBridge> = host.clone();
     match host
@@ -462,8 +552,19 @@ async fn verify_staff_handler(
     State(host): State<Arc<GameServerHost>>,
     headers: HeaderMap,
 ) -> Response {
-    let (account_id, username) = match authenticate_bearer(&host, &headers).await {
-        Ok(v) => v,
+    let (account_id, username) = match authenticate_admin_or_player(&host, &headers).await {
+        Ok(AdminOrPlayerCaller::ConfigAdmin(admin)) => {
+            return Json(serde_json::json!({
+                "authorized": true,
+                "username": admin.username,
+                "display_name": admin.display_name,
+                "role_id": admin.role_id,
+                "staff_priority": 1000,
+                "source": "admin_config",
+            }))
+            .into_response();
+        }
+        Ok(AdminOrPlayerCaller::Player(id, name)) => (id, name),
         Err(resp) => return resp,
     };
     let assignments = host

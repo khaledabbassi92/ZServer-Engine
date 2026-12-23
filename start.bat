@@ -1,3 +1,4 @@
+```bat
 @echo off
 setlocal EnableExtensions
 
@@ -97,15 +98,7 @@ if "%SKIP_INSTALL%"=="1" (
   echo [1/3] Web console dependencies are ready.
 )
 
-set "NEED_BUILD=0"
-if "%FORCE_REBUILD%"=="1" set "NEED_BUILD=1"
-if /i "%BUILD_MODE%"=="release" (
-  if not exist "target\release\zs-server.exe" set "NEED_BUILD=1"
-) else (
-  if not exist "target\debug\zs-server.exe" (
-    if not exist "target\release\zs-server.exe" set "NEED_BUILD=1"
-  )
-)
+set "NEED_BUILD=1"
 
 if "%NEED_BUILD%"=="1" (
   where cargo >nul 2>&1
@@ -185,3 +178,4 @@ exit /b 0
 echo.
 pause
 exit /b 1
+```

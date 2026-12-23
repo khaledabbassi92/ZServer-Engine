@@ -292,10 +292,70 @@ function resolveRequestAuth(req: Request): {
   return { authHeader: `Bearer ${cookieToken}`, viaCookie: true, csrfOk };
 }
 
+interface ConfigAdminProfile {
+  username: string;
+  display_name?: string;
+  role_id?: string;
+}
+
+function buildAdminOperatorCard(admin: ConfigAdminProfile) {
+  const username = admin.username || 'admin';
+  const displayName = admin.display_name || username;
+  const roleId = admin.role_id || 'OVERSEER';
+  const accountId = `config-admin:${username}`;
+  return {
+    account_id: accountId,
+    username,
+    display_name: displayName,
+    bio: 'Independent config/admin.toml console operator',
+    identity: {
+      account_id: accountId,
+      primary_identity: null,
+      player_ranks: [],
+      staff_roles: [
+        {
+          rank_id: roleId,
+          display_name: roleId,
+          short_tag: 'ADMIN',
+          color_hex: '#f59e0b',
+          badge: 'shield',
+          authority_tier: 'staff',
+          priority: 1000,
+        },
+      ],
+      unlocked_synergies: [],
+      cosmetic_tags: [],
+    },
+    progression: {
+      stats: {
+        total_xp: 0,
+        level: 0,
+        kills: 0,
+        headshots: 0,
+        deaths: 0,
+        waves_survived: 0,
+        objectives_completed: 0,
+        damage_dealt: 0,
+        playtime_secs: 0,
+      },
+      xp_into_level: 0,
+      xp_for_next_level: 100,
+      progress_ratio: 0,
+    },
+  };
+}
+
 async function verifyStaffAuthorization(
   req: Request,
   res?: Response,
-): Promise<{ ok: boolean; status: number; body: unknown; username?: string; authHeader?: string }> {
+): Promise<{
+  ok: boolean;
+  status: number;
+  body: unknown;
+  username?: string;
+  admin?: ConfigAdminProfile;
+  authHeader?: string;
+}> {
   const { authHeader, viaCookie, csrfOk } = resolveRequestAuth(req);
   if (!authHeader) {
     return { ok: false, status: 401, body: { error: 'missing authentication session' } };
@@ -304,15 +364,24 @@ async function verifyStaffAuthorization(
     return { ok: false, status: 403, body: { error: 'CSRF check failed for cookie-authenticated request' } };
   }
   try {
-    const resp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/admin/verify-staff`, {
-      method: 'POST',
+    const resp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/admin/me`, {
       headers: { Authorization: authHeader },
     });
-    const data = (await resp.json().catch(() => ({}))) as { username?: string };
+    const data = (await resp.json().catch(() => ({}))) as {
+      admin?: ConfigAdminProfile;
+      error?: string;
+    };
     if (viaCookie && resp.status === 401 && res) {
       clearSessionCookie(res);
     }
-    return { ok: resp.ok, status: resp.status, body: data, username: data.username, authHeader };
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      body: data,
+      username: data.admin?.username,
+      admin: data.admin,
+      authHeader,
+    };
   } catch {
     return { ok: false, status: 503, body: { error: 'Rust server is unavailable' } };
   }
@@ -417,48 +486,22 @@ async function bootstrap() {
     });
   });
 
-  // Restore active staff session from HttpOnly cookie (or explicit Bearer token)
+  // Restore active independent config/admin.toml session from HttpOnly cookie (or Bearer token)
   app.get('/api/platform/session', async (req: Request, res: Response) => {
     const authCheck = await verifyStaffAuthorization(req, res);
-    if (!authCheck.ok || !authCheck.authHeader) {
+    if (!authCheck.ok || !authCheck.admin) {
       res.status(authCheck.status).json(authCheck.body);
       return;
     }
-    try {
-      const meResp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/auth/me`, {
-        headers: { Authorization: authCheck.authHeader },
-      });
-      if (meResp.status === 401) {
-        clearSessionCookie(res);
-      }
-      if (!meResp.ok) {
-        const errBody = await meResp.json().catch(() => ({ error: 'Failed to load operator profile' }));
-        res.status(meResp.status).json(errBody);
-        return;
-      }
-      const me = (await meResp.json()) as {
-        card: unknown;
-        is_staff: boolean;
-        staff_priority: number | null;
-      };
-      if (!me.is_staff) {
-        clearSessionCookie(res);
-        res.status(403).json({ error: 'Not a staff account.' });
-        return;
-      }
-      const staffData = authCheck.body as { staff_priority?: number };
-      res.json({
-        authenticated: true,
-        card: me.card,
-        is_staff: true,
-        staff_priority: me.staff_priority ?? staffData.staff_priority ?? 0,
-      });
-    } catch {
-      res.status(503).json({ error: 'Rust server is unavailable' });
-    }
+    res.json({
+      authenticated: true,
+      card: buildAdminOperatorCard(authCheck.admin),
+      is_staff: true,
+      staff_priority: 1000,
+    });
   });
 
-  // Authenticate staff operator and store Rust Bearer token strictly in an HttpOnly cookie
+  // Authenticate website admin directly against config/admin.toml (independent of game accounts)
   app.post('/api/platform/session/login', async (req: Request, res: Response) => {
     const { username, password } = (req.body ?? {}) as { username?: unknown; password?: unknown };
     const cleanUser = typeof username === 'string' ? username.trim() : '';
@@ -469,39 +512,19 @@ async function bootstrap() {
     }
 
     try {
-      const loginResp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/auth/login`, {
+      const loginResp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/admin/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: cleanUser, password: cleanPass }),
       });
       const loginData = (await loginResp.json().catch(() => ({}))) as {
         token?: string;
-        card?: unknown;
+        admin?: ConfigAdminProfile;
         error?: string;
       };
-      if (!loginResp.ok || !loginData.token) {
+      if (!loginResp.ok || !loginData.token || !loginData.admin) {
         res.status(loginResp.status || 401).json({
-          error: loginData.error || 'Invalid username or password.',
-        });
-        return;
-      }
-
-      const staffResp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/admin/verify-staff`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${loginData.token}` },
-      });
-      const staffData = (await staffResp.json().catch(() => ({}))) as {
-        authorized?: boolean;
-        staff_priority?: number;
-        error?: string;
-      };
-      if (!staffResp.ok || !staffData.authorized) {
-        clearSessionCookie(res);
-        res.status(403).json({
-          error:
-            staffData.error && !staffData.error.toLowerCase().includes('staff')
-              ? staffData.error
-              : 'Not a staff account.',
+          error: loginData.error || 'Invalid admin username or password.',
         });
         return;
       }
@@ -509,9 +532,9 @@ async function bootstrap() {
       setSessionCookie(res, loginData.token);
       res.json({
         authenticated: true,
-        card: loginData.card,
+        card: buildAdminOperatorCard(loginData.admin),
         is_staff: true,
-        staff_priority: staffData.staff_priority ?? 0,
+        staff_priority: 1000,
       });
     } catch {
       res.status(503).json({ error: 'Rust server is unavailable' });

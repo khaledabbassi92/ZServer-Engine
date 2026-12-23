@@ -1,259 +1,873 @@
-diff --git a/crates/zs-ranks/src/firewall.rs b/crates/zs-ranks/src/firewall.rs
-index e1f5a27..5f7c530 100644
---- a/crates/zs-ranks/src/firewall.rs
-+++ b/crates/zs-ranks/src/firewall.rs
-@@ -52,6 +52,7 @@ mod tests {
-             color_hex: "#F59E0B".into(),
-             badge: "omega".into(),
-             authority_tier: AuthorityTier::PlayerIdentity,
-+            modifier_group: None,
-             priority: 150,
-             inherits_from: vec![],
-             permissions: vec![RankPermissionRule {
-@@ -75,6 +76,7 @@ mod tests {
-             color_hex: "#EF4444".into(),
-             badge: "overseer-eye".into(),
-             authority_tier: AuthorityTier::Staff,
-+            modifier_group: None,
-             priority: 1000,
-             inherits_from: vec![],
-             permissions: vec![RankPermissionRule {
-diff --git a/crates/zs-ranks/src/resolution.rs b/crates/zs-ranks/src/resolution.rs
-index 7ce23e2..67b417a 100644
---- a/crates/zs-ranks/src/resolution.rs
-+++ b/crates/zs-ranks/src/resolution.rs
-@@ -430,8 +430,8 @@ impl RankRegistry {
+diff --git a/config/admin.toml.example b/config/admin.toml.example
+index 2678b47..a465433 100644
+--- a/config/admin.toml.example
++++ b/config/admin.toml.example
+@@ -1,4 +1,6 @@
+-# Example configuration for initial OVERSEER provisioning (copy to config/admin.toml).
++# Independent website admin login configuration (copy to config/admin.toml).
++# Verified directly on /api/v1/admin/login with full unlimited console access
++# (no game account required, no DB seeding, no confirmation prompts).
+ # Set AEGIS_ADMIN_CONFIG to point to a custom path if desired.
+ #
+ # Choose ONE password source:
+diff --git a/crates/zs-network/src/host.rs b/crates/zs-network/src/host.rs
+index bb2bd03..fe69cb3 100644
+--- a/crates/zs-network/src/host.rs
++++ b/crates/zs-network/src/host.rs
+@@ -17,8 +17,8 @@ use zs_core::{
+     NonceReplayGuard, ServerConfig, TokenBucket, Vec3,
+ };
+ use zs_persistence::{
+-    hash_password, sha256_hex, verify_password, BootstrapState, PlatformStore, PunishmentType,
+-    ServerInstanceRecord, TokenAuthority,
++    constant_time_eq, hash_password, sha256_hex, verify_password, AdminSessionClaims,
++    BootstrapState, PlatformStore, PunishmentType, ServerInstanceRecord, TokenAuthority,
+ };
+ use zs_progression::{PlayerCard, PlayerStats, ProgressionEngine, XpSource};
+ use zs_ranks::RankRegistry;
+@@ -31,6 +31,16 @@ impl Default for ServerMetrics {
+ }
+ 
+ 
++/// Identity metadata returned for an independent `config/admin.toml` web admin session.
++#[derive(Debug, Clone, serde::Serialize)]
++pub struct AdminSessionInfo {
++    pub username: String,
++    pub display_name: String,
++    pub role_id: String,
++    pub expires_at: chrono::DateTime<Utc>,
++    pub source: &'static str,
++}
++
+ /// Result of running initial OVERSEER provisioning from `admin.toml` on startup.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum AdminProvisionOutcome {
+@@ -124,6 +134,7 @@ pub struct GameServerHost {
+     pub server_id: String,
+     pub display_name: String,
+     pub config: RwLock<ServerConfig>,
++    pub admin_config: RwLock<AdminConfig>,
+     pub content: RwLock<ContentPack>,
+     pub store: Arc<dyn PlatformStore>,
+     pub tokens: TokenAuthority,
+@@ -183,6 +194,7 @@ impl GameServerHost {
+             server_id,
+             display_name,
+             config: RwLock::new(config),
++            admin_config: RwLock::new(AdminConfig::default()),
+             content: RwLock::new(content),
+             store,
+             tokens,
+@@ -448,6 +460,127 @@ impl GameServerHost {
+         }
      }
  
-     /// Resolves effective gameplay loadout stats from active PlayerIdentity ranks and unlocked
--    /// synergies using the strongest rank per configured modifier group for max HP, additive
--    /// unlocked synergy HP, highest-rank-wins for resistance/speed, and a weapon union.
-+    /// synergies using the strongest rank per configured modifier group for max HP, the
-+    /// strongest unlocked synergy HP, highest-rank-wins for resistance/speed, and a weapon union.
-     /// Staff authority roles are ALWAYS excluded.
-     pub fn resolve_gameplay_loadout(
-         &self,
-@@ -503,7 +503,7 @@ impl RankRegistry {
-             }
-             let m = &syn.modifiers;
-             source_ranks.push(syn.id.clone());
--            synergy_max_hp_bonus += m.max_hp_bonus;
-+            synergy_max_hp_bonus = synergy_max_hp_bonus.max(m.max_hp_bonus);
-             damage_resistance = damage_resistance.max(m.damage_resistance);
-             move_speed_multiplier = move_speed_multiplier.max(m.move_speed_multiplier);
-             for w in &m.granted_weapons {
-diff --git a/crates/zs-ranks/tests/resolution.rs b/crates/zs-ranks/tests/resolution.rs
-index f4d693f..5b97e27 100644
---- a/crates/zs-ranks/tests/resolution.rs
-+++ b/crates/zs-ranks/tests/resolution.rs
-@@ -381,4 +381,17 @@ fn gameplay_loadout_adds_tactical_support_and_synergy_hp_without_staff_modifiers
-     );
-     assert_eq!(apex.max_hp, 210.0);
-     assert_eq!(apex.starting_weapon, "FRAG_LAUNCHER");
++    pub async fn set_admin_config(&self, cfg: AdminConfig) {
++        *self.admin_config.write().await = cfg;
++    }
 +
-+    // Inheriting both synergies only applies the strongest synergy bonus once (100 + 25 + 50 + 60 = 235).
-+    let peak = reg.resolve_gameplay_loadout(
-+        &[
-+            assign("OMEGA-SPONSOR"),
-+            assign("BLACKWATCH-APEX"),
-+            assign("SECTOR-ZERO-SURVIVOR"),
-+        ],
-+        now,
-+        SERVER,
-+    );
-+    assert_eq!(peak.max_hp, 235.0);
-+    assert_eq!(peak.starting_weapon, "FRAG_LAUNCHER");
- }
-diff --git a/src/components/pages/SettingsPage.tsx b/src/components/pages/SettingsPage.tsx
-index 5920d59..0e582c3 100644
---- a/src/components/pages/SettingsPage.tsx
-+++ b/src/components/pages/SettingsPage.tsx
-@@ -107,7 +107,7 @@ export function SettingsPage({
-     await runCmd(`/xp multiplier ${num}`);
-   }
++    pub async fn admin_config_snapshot(&self) -> AdminConfig {
++        self.admin_config.read().await.clone()
++    }
++
++    /// Authenticates a website operator directly against `config/admin.toml`,
++    /// completely independent of the in-game `accounts` and `sessions` tables.
++    pub async fn login_admin_from_config(
++        &self,
++        username: &str,
++        password: &str,
++    ) -> CoreResult<(String, AdminSessionInfo)> {
++        let invalid = || CoreError::Unauthorized("invalid admin credentials".into());
++        let user_trimmed = username.trim();
++        let user_norm = user_trimmed.to_ascii_lowercase();
++        self.check_auth_attempt(&format!("admin_login:{user_norm}"))?;
++        if user_trimmed.is_empty() || password.is_empty() || password.len() > MAX_PASSWORD_LEN {
++            return Err(invalid());
++        }
++
++        let admin = self.admin_config.read().await.admin.clone();
++        if !admin.enabled {
++            return Err(CoreError::Forbidden(
++                "config admin login is disabled in config/admin.toml".into(),
++            ));
++        }
++
++        let expected_user = admin.username.trim();
++        if expected_user.is_empty() {
++            return Err(CoreError::Unauthorized(
++                "admin username is not configured in config/admin.toml".into(),
++            ));
++        }
++
++        let username_ok = constant_time_eq(&user_norm, &expected_user.to_ascii_lowercase());
++
++        let env_name = admin.password_env.trim();
++        let env_password = if !env_name.is_empty() {
++            std::env::var(env_name).ok().filter(|v| !v.is_empty())
++        } else {
++            None
++        };
++
++        let password_ok = if let Some(expected_pw) = env_password {
++            constant_time_eq(password, &expected_pw)
++        } else if !admin.password_hash.trim().is_empty() {
++            let target_hash = if username_ok {
++                admin.password_hash.trim()
++            } else {
++                self.dummy_password_hash.as_str()
++            };
++            self.verify_password_blocking(password, target_hash).await?
++        } else if !admin.password.is_empty() {
++            constant_time_eq(password, &admin.password)
++        } else {
++            return Err(CoreError::Unauthorized(
++                "no admin password source configured in config/admin.toml".into(),
++            ));
++        };
++
++        if !username_ok || !password_ok {
++            return Err(invalid());
++        }
++
++        let display_name = if admin.display_name.trim().is_empty() {
++            expected_user.to_string()
++        } else {
++            admin.display_name.trim().to_string()
++        };
++        let role_id = if admin.role_id.trim().is_empty() {
++            BOOTSTRAP_RANK_ID.to_string()
++        } else {
++            admin.role_id.trim().to_string()
++        };
++        let ttl_secs = self.config.read().await.network.session_ttl_secs;
++        let (token, expires_at) = self.tokens.issue_admin_session_token(
++            expected_user,
++            &display_name,
++            &role_id,
++            ttl_secs,
++        )?;
++        tracing::info!(
++            target: "audit",
++            username = %expected_user,
++            role = %role_id,
++            "config admin signed in via /api/v1/admin/login"
++        );
++        Ok((
++            token,
++            AdminSessionInfo {
++                username: expected_user.to_string(),
++                display_name,
++                role_id,
++                expires_at,
++                source: "admin_config",
++            },
++        ))
++    }
++
++    pub async fn verify_admin_bearer_session(&self, token: &str) -> CoreResult<AdminSessionClaims> {
++        let claims = self.tokens.verify_admin_session_token(token)?;
++        let admin = self.admin_config.read().await.admin.clone();
++        if !admin.enabled {
++            return Err(CoreError::Forbidden(
++                "config admin login is disabled in config/admin.toml".into(),
++            ));
++        }
++        if !constant_time_eq(
++            &claims.username.trim().to_ascii_lowercase(),
++            &admin.username.trim().to_ascii_lowercase(),
++        ) {
++            return Err(CoreError::Unauthorized(
++                "admin session no longer matches config".into(),
++            ));
++        }
++        Ok(claims)
++    }
++
+     pub async fn verify_bearer_session(&self, token: &str) -> CoreResult<(AccountId, String)> {
+         let claims = self.tokens.verify_session_token(token)?;
+         let token_hash = sha256_hex(token);
+diff --git a/crates/zs-network/src/http_ws.rs b/crates/zs-network/src/http_ws.rs
+index e1d1327..7062ea6 100644
+--- a/crates/zs-network/src/http_ws.rs
++++ b/crates/zs-network/src/http_ws.rs
+@@ -13,6 +13,7 @@ use std::sync::Arc;
+ use tokio::sync::mpsc;
+ use zs_commands::{CommandCaller, CommandSource, ServerControlBridge};
+ use zs_core::{AccountId, CoreError};
++use zs_persistence::AdminSessionClaims;
+ use zs_ranks::is_staff_restricted_permission;
  
--  async function handleRestartConfirmed() {
-+  async function handleRestart() {
-     setBusy(true);
-     setCmdOutput(null);
+ #[derive(Deserialize)]
+@@ -86,6 +87,11 @@ fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
+         .filter(|t| !t.is_empty())
+ }
+ 
++enum AdminOrPlayerCaller {
++    ConfigAdmin(AdminSessionClaims),
++    Player(AccountId, String),
++}
++
+ async fn authenticate_bearer(
+     host: &GameServerHost,
+     headers: &HeaderMap,
+@@ -100,6 +106,38 @@ async fn authenticate_bearer(
+         .map_err(core_err_to_response)
+ }
+ 
++async fn authenticate_config_admin(
++    host: &GameServerHost,
++    headers: &HeaderMap,
++) -> Result<AdminSessionClaims, Response> {
++    let token = extract_bearer_token(headers).ok_or_else(|| {
++        core_err_to_response(CoreError::Unauthorized(
++            "missing Authorization Bearer token".into(),
++        ))
++    })?;
++    host.verify_admin_bearer_session(token)
++        .await
++        .map_err(core_err_to_response)
++}
++
++async fn authenticate_admin_or_player(
++    host: &GameServerHost,
++    headers: &HeaderMap,
++) -> Result<AdminOrPlayerCaller, Response> {
++    let token = extract_bearer_token(headers).ok_or_else(|| {
++        core_err_to_response(CoreError::Unauthorized(
++            "missing Authorization Bearer token".into(),
++        ))
++    })?;
++    if let Ok(admin) = host.verify_admin_bearer_session(token).await {
++        return Ok(AdminOrPlayerCaller::ConfigAdmin(admin));
++    }
++    host.verify_bearer_session(token)
++        .await
++        .map(|(id, name)| AdminOrPlayerCaller::Player(id, name))
++        .map_err(core_err_to_response)
++}
++
+ pub fn build_router(host: Arc<GameServerHost>) -> Router {
+     Router::new()
+         .route("/health", get(health_handler))
+@@ -120,6 +158,8 @@ pub fn build_router(host: Arc<GameServerHost>) -> Router {
+         .route("/api/v1/auth/me", get(me_handler))
+         .route("/api/v1/players/{username}/card", get(player_card_handler))
+         .route("/api/v1/ranks/evaluate", post(evaluate_rank_handler))
++        .route("/api/v1/admin/login", post(admin_login_handler))
++        .route("/api/v1/admin/me", get(admin_me_handler))
+         .route("/api/v1/admin/overview", get(admin_overview_handler))
+         .route("/api/v1/admin/command", post(admin_command_handler))
+         .route("/api/v1/admin/verify-staff", post(verify_staff_handler))
+@@ -321,14 +361,17 @@ async fn evaluate_rank_handler(
+     headers: HeaderMap,
+     Json(body): Json<EvaluateRankPayload>,
+ ) -> Response {
+-    let (actor_id, actor_name) = match authenticate_bearer(&host, &headers).await {
++    let caller = match authenticate_admin_or_player(&host, &headers).await {
+         Ok(v) => v,
+         Err(resp) => return resp,
+     };
+-    // Anyone may evaluate their own authority; evaluating someone else's is a staff inspection.
+-    if !actor_name.eq_ignore_ascii_case(body.username.trim()) {
+-        if let Err(e) = host.require_permission(actor_id, "mod.inspect").await {
+-            return core_err_to_response(e);
++    // Config admins have unlimited inspection access; players may evaluate only themselves unless
++    // they hold `mod.inspect`.
++    if let AdminOrPlayerCaller::Player(actor_id, actor_name) = caller {
++        if !actor_name.eq_ignore_ascii_case(body.username.trim()) {
++            if let Err(e) = host.require_permission(actor_id, "mod.inspect").await {
++                return core_err_to_response(e);
++            }
+         }
+     }
+     let acct = match host.store.get_account_by_username(&body.username).await {
+@@ -369,18 +412,59 @@ async fn evaluate_rank_handler(
+     .into_response()
+ }
+ 
++async fn admin_login_handler(
++    State(host): State<Arc<GameServerHost>>,
++    Json(body): Json<AuthPayload>,
++) -> Response {
++    match host
++        .login_admin_from_config(&body.username, &body.password)
++        .await
++    {
++        Ok((token, admin)) => Json(serde_json::json!({
++            "token": token,
++            "admin": admin,
++        }))
++        .into_response(),
++        Err(e) => core_err_to_response(e),
++    }
++}
++
++async fn admin_me_handler(
++    State(host): State<Arc<GameServerHost>>,
++    headers: HeaderMap,
++) -> Response {
++    let claims = match authenticate_config_admin(&host, &headers).await {
++        Ok(c) => c,
++        Err(resp) => return resp,
++    };
++    Json(serde_json::json!({
++        "authenticated": true,
++        "is_staff": true,
++        "staff_priority": 1000,
++        "admin": {
++            "username": claims.username,
++            "display_name": claims.display_name,
++            "role_id": claims.role_id,
++            "expires_at": claims.expires_at,
++            "source": "admin_config",
++        },
++    }))
++    .into_response()
++}
++
+ async fn admin_overview_handler(
+     State(host): State<Arc<GameServerHost>>,
+     headers: HeaderMap,
+ ) -> Response {
+-    let (actor_id, _) = match authenticate_bearer(&host, &headers).await {
++    let caller = match authenticate_admin_or_player(&host, &headers).await {
+         Ok(v) => v,
+         Err(resp) => return resp,
+     };
+-    // The overview exposes every account's rank assignments, punishments and the command audit
+-    // log: it is a staff inspection surface, not something any signed-in player may read.
+-    if let Err(e) = host.require_permission(actor_id, "mod.inspect").await {
+-        return core_err_to_response(e);
++    // Config admins have unlimited overview access; game players still need `mod.inspect`.
++    if let AdminOrPlayerCaller::Player(actor_id, _) = caller {
++        if let Err(e) = host.require_permission(actor_id, "mod.inspect").await {
++            return core_err_to_response(e);
++        }
+     }
+     let accounts = match host.store.list_accounts(100).await {
+         Ok(a) => a,
+@@ -428,18 +512,24 @@ async fn admin_command_handler(
+     headers: HeaderMap,
+     Json(body): Json<CommandPayload>,
+ ) -> Response {
+-    let (account_id, username) = match authenticate_bearer(&host, &headers).await {
+-        Ok(v) => v,
++    let caller = match authenticate_admin_or_player(&host, &headers).await {
++        Ok(AdminOrPlayerCaller::ConfigAdmin(admin)) => CommandCaller {
++            account_id: None,
++            label: format!("admin:{}", admin.username),
++            source: CommandSource::Console,
++        },
++        Ok(AdminOrPlayerCaller::Player(account_id, username)) => {
++            if let Err(e) = host.check_rate_limit(&format!("admin_cmd:{account_id}"), 1.0) {
++                return core_err_to_response(e);
++            }
++            CommandCaller {
++                account_id: Some(account_id),
++                label: username,
++                source: CommandSource::AdminApi,
++            }
++        }
+         Err(resp) => return resp,
+     };
+-    if let Err(e) = host.check_rate_limit(&format!("admin_cmd:{account_id}"), 1.0) {
+-        return core_err_to_response(e);
+-    }
+-    let caller = CommandCaller {
+-        account_id: Some(account_id),
+-        label: username,
+-        source: CommandSource::AdminApi,
+-    };
+     let bridge: Arc<dyn ServerControlBridge> = host.clone();
+     match host
+         .commands
+@@ -462,8 +552,19 @@ async fn verify_staff_handler(
+     State(host): State<Arc<GameServerHost>>,
+     headers: HeaderMap,
+ ) -> Response {
+-    let (account_id, username) = match authenticate_bearer(&host, &headers).await {
+-        Ok(v) => v,
++    let (account_id, username) = match authenticate_admin_or_player(&host, &headers).await {
++        Ok(AdminOrPlayerCaller::ConfigAdmin(admin)) => {
++            return Json(serde_json::json!({
++                "authorized": true,
++                "username": admin.username,
++                "display_name": admin.display_name,
++                "role_id": admin.role_id,
++                "staff_priority": 1000,
++                "source": "admin_config",
++            }))
++            .into_response();
++        }
++        Ok(AdminOrPlayerCaller::Player(id, name)) => (id, name),
+         Err(resp) => return resp,
+     };
+     let assignments = host
+diff --git a/crates/zs-network/src/lib.rs b/crates/zs-network/src/lib.rs
+index 3abf330..28127b5 100644
+--- a/crates/zs-network/src/lib.rs
++++ b/crates/zs-network/src/lib.rs
+@@ -3,7 +3,9 @@ pub mod http_ws;
+ pub mod protocol;
+ pub mod quic;
+ 
+-pub use host::{AdminProvisionOutcome, ConnectedSession, GameServerHost, ServerMetrics};
++pub use host::{
++    AdminProvisionOutcome, AdminSessionInfo, ConnectedSession, GameServerHost, ServerMetrics,
++};
+ pub use http_ws::build_router;
+ pub use protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
+ pub use quic::spawn_quic_listener;
+diff --git a/crates/zs-persistence/src/auth.rs b/crates/zs-persistence/src/auth.rs
+index a3a0fc3..185ca71 100644
+--- a/crates/zs-persistence/src/auth.rs
++++ b/crates/zs-persistence/src/auth.rs
+@@ -12,6 +12,8 @@ use zs_core::{AccountId, CoreError, CoreResult, SessionId};
+ 
+ type HmacSha256 = Hmac<Sha256>;
+ 
++pub const ADMIN_TOKEN_KIND: &str = "config_admin";
++
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+ pub struct SignedSessionClaims {
+     pub session_id: SessionId,
+@@ -21,6 +23,16 @@ pub struct SignedSessionClaims {
+     pub expires_at: i64,
+ }
+ 
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub struct AdminSessionClaims {
++    pub kind: String,
++    pub username: String,
++    pub display_name: String,
++    pub role_id: String,
++    pub issued_at: i64,
++    pub expires_at: i64,
++}
++
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+ pub struct TransferTicketClaims {
+     pub ticket_id: Uuid,
+@@ -81,6 +93,38 @@ impl TokenAuthority {
+         Ok(claims)
+     }
+ 
++    pub fn issue_admin_session_token(
++        &self,
++        username: &str,
++        display_name: &str,
++        role_id: &str,
++        ttl_secs: u64,
++    ) -> CoreResult<(String, DateTime<Utc>)> {
++        let now = Utc::now();
++        let expires_at = now + Duration::seconds(ttl_secs as i64);
++        let claims = AdminSessionClaims {
++            kind: ADMIN_TOKEN_KIND.to_string(),
++            username: username.to_string(),
++            display_name: display_name.to_string(),
++            role_id: role_id.to_string(),
++            issued_at: now.timestamp(),
++            expires_at: expires_at.timestamp(),
++        };
++        let token = self.sign_json(&claims)?;
++        Ok((token, expires_at))
++    }
++
++    pub fn verify_admin_session_token(&self, token: &str) -> CoreResult<AdminSessionClaims> {
++        let claims: AdminSessionClaims = self.verify_json(token)?;
++        if claims.kind != ADMIN_TOKEN_KIND {
++            return Err(CoreError::Unauthorized("invalid admin token kind".into()));
++        }
++        if claims.expires_at <= Utc::now().timestamp() {
++            return Err(CoreError::Unauthorized("admin session token expired".into()));
++        }
++        Ok(claims)
++    }
++
+     pub fn issue_transfer_ticket(
+         &self,
+         ticket_id: Uuid,
+@@ -167,6 +211,21 @@ pub fn sha256_hex(input: &str) -> String {
+     hex::encode(hasher.finalize())
+ }
+ 
++pub fn constant_time_eq(a: &str, b: &str) -> bool {
++    let key = b"zserver-constant-time-eq";
++    let Ok(mut mac_a) = HmacSha256::new_from_slice(key) else {
++        return false;
++    };
++    mac_a.update(a.as_bytes());
++    let digest_a = mac_a.finalize().into_bytes();
++
++    let Ok(mut mac_b) = HmacSha256::new_from_slice(key) else {
++        return false;
++    };
++    mac_b.update(b.as_bytes());
++    mac_b.verify_slice(&digest_a).is_ok()
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -186,5 +245,19 @@ mod tests {
+         let verified = auth.verify_session_token(&tok).unwrap();
+         assert_eq!(verified.account_id, aid);
+         assert_eq!(verified.username, "Vanguard01");
++
++        // Admin tokens and player tokens must never be interchangeable.
++        assert!(auth.verify_admin_session_token(&tok).is_err());
++        let (admin_tok, _) = auth
++            .issue_admin_session_token("kloo", "kloo", "OVERSEER", 600)
++            .unwrap();
++        let admin_claims = auth.verify_admin_session_token(&admin_tok).unwrap();
++        assert_eq!(admin_claims.username, "kloo");
++        assert_eq!(admin_claims.kind, ADMIN_TOKEN_KIND);
++        assert!(auth.verify_session_token(&admin_tok).is_err());
++
++        assert!(constant_time_eq("secret-value", "secret-value"));
++        assert!(!constant_time_eq("secret-value", "secret-other"));
++        assert!(!constant_time_eq("short", "much-longer-value"));
+     }
+ }
+diff --git a/crates/zs-persistence/src/lib.rs b/crates/zs-persistence/src/lib.rs
+index b88da81..9ef7f07 100644
+--- a/crates/zs-persistence/src/lib.rs
++++ b/crates/zs-persistence/src/lib.rs
+@@ -6,8 +6,8 @@ pub mod sqlite_store;
+ pub mod store;
+ 
+ pub use auth::{
+-    hash_password, sha256_hex, verify_password, SignedSessionClaims, TokenAuthority,
+-    TransferTicketClaims,
++    constant_time_eq, hash_password, sha256_hex, verify_password, AdminSessionClaims,
++    SignedSessionClaims, TokenAuthority, TransferTicketClaims, ADMIN_TOKEN_KIND,
+ };
+ pub use models::{
+     AccountRecord, BootstrapState, CommandAuditRecord, PlayerProfileRecord, PunishmentRecord,
+diff --git a/crates/zs-server/src/main.rs b/crates/zs-server/src/main.rs
+index cfbf94f..b045e02 100644
+--- a/crates/zs-server/src/main.rs
++++ b/crates/zs-server/src/main.rs
+@@ -4,52 +4,63 @@ use std::process::ExitCode;
+ use tokio::io::{AsyncBufReadExt, BufReader};
+ use tracing_subscriber::EnvFilter;
+ use zs_core::{validate_password_len, AdminConfig, ContentPack, ServerConfig};
+-use zs_network::{build_router, spawn_quic_listener, AdminProvisionOutcome, GameServerHost};
++use zs_network::{build_router, spawn_quic_listener, GameServerHost};
+ use zs_persistence::{hash_password, open_store};
+ 
+ mod demo;
+ 
+-async fn run_admin_provisioning(host: &GameServerHost) -> anyhow::Result<()> {
++async fn load_admin_config(host: &GameServerHost) -> anyhow::Result<()> {
+     let admin_config_path = std::env::var("AEGIS_ADMIN_CONFIG")
+         .map(PathBuf::from)
+         .unwrap_or_else(|_| PathBuf::from("config/admin.toml"));
+ 
+     if !admin_config_path.exists() {
+-        tracing::info!(
+-            "admin config {} not found; skipping admin.toml provisioning",
++        tracing::warn!(
++            "admin config {} not found; website admin login disabled until configured",
+             admin_config_path.display()
+         );
+         return Ok(());
+     }
+ 
+     let admin_cfg = AdminConfig::load_from_file(&admin_config_path)?;
+-    match host.provision_initial_admin_from_config(&admin_cfg).await? {
+-        AdminProvisionOutcome::Disabled => {
+-            tracing::info!(
+-                "admin.toml provisioning disabled in {}",
+-                admin_config_path.display()
+-            );
+-        }
+-        AdminProvisionOutcome::AlreadyClaimed => {
+-            tracing::info!(
+-                "initial OVERSEER already claimed; existing admin account left untouched"
+-            );
+-        }
+-        AdminProvisionOutcome::NoCredentialsConfigured => {
+-            tracing::warn!(
+-                "no admin password source configured in {}; set AEGIS_ADMIN_PASSWORD or admin.password_hash to provision initial OVERSEER",
+-                admin_config_path.display()
+-            );
+-        }
+-        AdminProvisionOutcome::Provisioned {
+-            account_id,
+-            username,
+-        } => {
+-            tracing::info!(
+-                "provisioned initial OVERSEER `{username}` ({account_id}) from {}",
+-                admin_config_path.display()
+-            );
+-        }
++    let enabled = admin_cfg.admin.enabled;
++    let username = admin_cfg.admin.username.clone();
++    let env_name = admin_cfg.admin.password_env.trim();
++    let has_env = !env_name.is_empty()
++        && std::env::var(env_name)
++            .ok()
++            .filter(|v| !v.is_empty())
++            .is_some();
++    let has_hash = !admin_cfg.admin.password_hash.trim().is_empty();
++    let has_plain = !admin_cfg.admin.password.is_empty();
++
++    host.set_admin_config(admin_cfg).await;
++
++    if !enabled {
++        tracing::info!(
++            "independent website admin login disabled in {}",
++            admin_config_path.display()
++        );
++    } else if has_env {
++        tracing::info!(
++            "independent website admin `{username}` loaded from {} (using env var password)",
++            admin_config_path.display()
++        );
++    } else if has_hash {
++        tracing::info!(
++            "independent website admin `{username}` loaded from {} (using Argon2 password_hash)",
++            admin_config_path.display()
++        );
++    } else if has_plain {
++        tracing::warn!(
++            "independent website admin `{username}` loaded from {} (using plaintext password; prefer password_env or password_hash in production)",
++            admin_config_path.display()
++        );
++    } else {
++        tracing::warn!(
++            "independent website admin `{username}` enabled in {}, but no password source is configured (set AEGIS_ADMIN_PASSWORD, password_hash, or password)",
++            admin_config_path.display()
++        );
+     }
+     Ok(())
+ }
+@@ -117,7 +128,7 @@ async fn main() -> anyhow::Result<ExitCode> {
+     let store = open_store(&config.database).await?;
+     let host = GameServerHost::new(config.clone(), content, store)?;
+     host.startup_integrity_check().await?;
+-    run_admin_provisioning(&host).await?;
++    load_admin_config(&host).await?;
+     host.publish_heartbeat().await?;
+ 
+     // Start QUIC multiplayer listener
+diff --git a/server.ts b/server.ts
+index 8f64af9..64ca0a2 100644
+--- a/server.ts
++++ b/server.ts
+@@ -292,10 +292,70 @@ function resolveRequestAuth(req: Request): {
+   return { authHeader: `Bearer ${cookieToken}`, viaCookie: true, csrfOk };
+ }
+ 
++interface ConfigAdminProfile {
++  username: string;
++  display_name?: string;
++  role_id?: string;
++}
++
++function buildAdminOperatorCard(admin: ConfigAdminProfile) {
++  const username = admin.username || 'admin';
++  const displayName = admin.display_name || username;
++  const roleId = admin.role_id || 'OVERSEER';
++  const accountId = `config-admin:${username}`;
++  return {
++    account_id: accountId,
++    username,
++    display_name: displayName,
++    bio: 'Independent config/admin.toml console operator',
++    identity: {
++      account_id: accountId,
++      primary_identity: null,
++      player_ranks: [],
++      staff_roles: [
++        {
++          rank_id: roleId,
++          display_name: roleId,
++          short_tag: 'ADMIN',
++          color_hex: '#f59e0b',
++          badge: 'shield',
++          authority_tier: 'staff',
++          priority: 1000,
++        },
++      ],
++      unlocked_synergies: [],
++      cosmetic_tags: [],
++    },
++    progression: {
++      stats: {
++        total_xp: 0,
++        level: 0,
++        kills: 0,
++        headshots: 0,
++        deaths: 0,
++        waves_survived: 0,
++        objectives_completed: 0,
++        damage_dealt: 0,
++        playtime_secs: 0,
++      },
++      xp_into_level: 0,
++      xp_for_next_level: 100,
++      progress_ratio: 0,
++    },
++  };
++}
++
+ async function verifyStaffAuthorization(
+   req: Request,
+   res?: Response,
+-): Promise<{ ok: boolean; status: number; body: unknown; username?: string; authHeader?: string }> {
++): Promise<{
++  ok: boolean;
++  status: number;
++  body: unknown;
++  username?: string;
++  admin?: ConfigAdminProfile;
++  authHeader?: string;
++}> {
+   const { authHeader, viaCookie, csrfOk } = resolveRequestAuth(req);
+   if (!authHeader) {
+     return { ok: false, status: 401, body: { error: 'missing authentication session' } };
+@@ -304,15 +364,24 @@ async function verifyStaffAuthorization(
+     return { ok: false, status: 403, body: { error: 'CSRF check failed for cookie-authenticated request' } };
+   }
+   try {
+-    const resp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/admin/verify-staff`, {
+-      method: 'POST',
++    const resp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/admin/me`, {
+       headers: { Authorization: authHeader },
+     });
+-    const data = (await resp.json().catch(() => ({}))) as { username?: string };
++    const data = (await resp.json().catch(() => ({}))) as {
++      admin?: ConfigAdminProfile;
++      error?: string;
++    };
+     if (viaCookie && resp.status === 401 && res) {
+       clearSessionCookie(res);
+     }
+-    return { ok: resp.ok, status: resp.status, body: data, username: data.username, authHeader };
++    return {
++      ok: resp.ok,
++      status: resp.status,
++      body: data,
++      username: data.admin?.username,
++      admin: data.admin,
++      authHeader,
++    };
+   } catch {
+     return { ok: false, status: 503, body: { error: 'Rust server is unavailable' } };
+   }
+@@ -417,48 +486,22 @@ async function bootstrap() {
+     });
+   });
+ 
+-  // Restore active staff session from HttpOnly cookie (or explicit Bearer token)
++  // Restore active independent config/admin.toml session from HttpOnly cookie (or Bearer token)
+   app.get('/api/platform/session', async (req: Request, res: Response) => {
+     const authCheck = await verifyStaffAuthorization(req, res);
+-    if (!authCheck.ok || !authCheck.authHeader) {
++    if (!authCheck.ok || !authCheck.admin) {
+       res.status(authCheck.status).json(authCheck.body);
+       return;
+     }
+-    try {
+-      const meResp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/auth/me`, {
+-        headers: { Authorization: authCheck.authHeader },
+-      });
+-      if (meResp.status === 401) {
+-        clearSessionCookie(res);
+-      }
+-      if (!meResp.ok) {
+-        const errBody = await meResp.json().catch(() => ({ error: 'Failed to load operator profile' }));
+-        res.status(meResp.status).json(errBody);
+-        return;
+-      }
+-      const me = (await meResp.json()) as {
+-        card: unknown;
+-        is_staff: boolean;
+-        staff_priority: number | null;
+-      };
+-      if (!me.is_staff) {
+-        clearSessionCookie(res);
+-        res.status(403).json({ error: 'Not a staff account.' });
+-        return;
+-      }
+-      const staffData = authCheck.body as { staff_priority?: number };
+-      res.json({
+-        authenticated: true,
+-        card: me.card,
+-        is_staff: true,
+-        staff_priority: me.staff_priority ?? staffData.staff_priority ?? 0,
+-      });
+-    } catch {
+-      res.status(503).json({ error: 'Rust server is unavailable' });
+-    }
++    res.json({
++      authenticated: true,
++      card: buildAdminOperatorCard(authCheck.admin),
++      is_staff: true,
++      staff_priority: 1000,
++    });
+   });
+ 
+-  // Authenticate staff operator and store Rust Bearer token strictly in an HttpOnly cookie
++  // Authenticate website admin directly against config/admin.toml (independent of game accounts)
+   app.post('/api/platform/session/login', async (req: Request, res: Response) => {
+     const { username, password } = (req.body ?? {}) as { username?: unknown; password?: unknown };
+     const cleanUser = typeof username === 'string' ? username.trim() : '';
+@@ -469,39 +512,19 @@ async function bootstrap() {
+     }
+ 
      try {
-@@ -220,7 +220,7 @@ export function SettingsPage({
-             <button
-               type="button"
-               disabled={busy}
--              onClick={() => void handleRestartConfirmed()}
-+              onClick={() => void handleRestart()}
-               className="px-3 py-1.5 bg-red-800 hover:bg-red-700 text-[12px] text-white font-medium rounded-[2px] cursor-pointer disabled:opacity-50 whitespace-nowrap"
-             >
-               Restart Rust
-diff --git a/src/components/ui/ConfirmDialog.tsx b/src/components/ui/ConfirmDialog.tsx
-deleted file mode 100644
-index 5e1952a..0000000
---- a/src/components/ui/ConfirmDialog.tsx
-+++ /dev/null
-@@ -1,165 +0,0 @@
--import React, { useEffect, useState } from 'react';
--import { X } from 'lucide-react';
+-      const loginResp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/auth/login`, {
++      const loginResp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/admin/login`, {
+         method: 'POST',
+         headers: { 'Content-Type': 'application/json' },
+         body: JSON.stringify({ username: cleanUser, password: cleanPass }),
+       });
+       const loginData = (await loginResp.json().catch(() => ({}))) as {
+         token?: string;
+-        card?: unknown;
++        admin?: ConfigAdminProfile;
+         error?: string;
+       };
+-      if (!loginResp.ok || !loginData.token) {
++      if (!loginResp.ok || !loginData.token || !loginData.admin) {
+         res.status(loginResp.status || 401).json({
+-          error: loginData.error || 'Invalid username or password.',
+-        });
+-        return;
+-      }
 -
--interface ConfirmDialogProps {
--  open: boolean;
--  title: string;
--  description: string;
--  confirmLabel?: string;
--  destructive?: boolean;
--  busy?: boolean;
--  requireReason?: boolean;
--  reasonLabel?: string;
--  reasonPlaceholder?: string;
--  defaultReason?: string;
--  showDuration?: boolean;
--  durationLabel?: string;
--  durationPlaceholder?: string;
--  defaultDuration?: string;
--  onCancel: () => void;
--  onConfirm: (values: { reason: string; duration: string }) => void;
--}
--
--export function ConfirmDialog({
--  open,
--  title,
--  description,
--  confirmLabel = 'Confirm',
--  destructive = true,
--  busy = false,
--  requireReason = false,
--  reasonLabel = 'Reason',
--  reasonPlaceholder = 'Enter reason for audit log...',
--  defaultReason = '',
--  showDuration = false,
--  durationLabel = 'Duration',
--  durationPlaceholder = 'e.g. 30m, 1h, 7d',
--  defaultDuration = '1h',
--  onCancel,
--  onConfirm,
--}: ConfirmDialogProps) {
--  const [reason, setReason] = useState(defaultReason);
--  const [duration, setDuration] = useState(defaultDuration);
--  const [localError, setLocalError] = useState<string | null>(null);
--
--  useEffect(() => {
--    if (open) {
--      setReason(defaultReason);
--      setDuration(defaultDuration);
--      setLocalError(null);
--    }
--  }, [open, defaultReason, defaultDuration]);
--
--  useEffect(() => {
--    if (!open) return;
--    function onKeyDown(e: KeyboardEvent) {
--      if (e.key === 'Escape' && !busy) onCancel();
--    }
--    window.addEventListener('keydown', onKeyDown);
--    return () => window.removeEventListener('keydown', onKeyDown);
--  }, [open, busy, onCancel]);
--
--  if (!open) return null;
--
--  function handleSubmit(e: React.FormEvent) {
--    e.preventDefault();
--    if (requireReason && !reason.trim()) {
--      setLocalError('A reason is required for this action.');
--      return;
--    }
--    if (showDuration && !duration.trim()) {
--      setLocalError('Specify a valid duration (e.g. 30m, 1h, 7d).');
--      return;
--    }
--    setLocalError(null);
--    onConfirm({ reason: reason.trim(), duration: duration.trim() });
--  }
--
--  return (
--    <div
--      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
--      role="dialog"
--      aria-modal="true"
--      aria-labelledby="confirm-dialog-title"
--    >
--      <div className="w-full max-w-md bg-[#121216] border border-[#2d2d36] rounded-[3px] shadow-2xl">
--        <div className="flex items-center justify-between px-4 py-3 border-b border-[#24242b]">
--          <h3 id="confirm-dialog-title" className="text-[13px] font-semibold text-zinc-100">
--            {title}
--          </h3>
--          <button
--            type="button"
--            disabled={busy}
--            onClick={onCancel}
--            aria-label="Close dialog"
--            className="text-zinc-500 hover:text-zinc-200 cursor-pointer disabled:opacity-50"
--          >
--            <X className="w-4 h-4" />
--          </button>
--        </div>
--
--        <form onSubmit={handleSubmit} className="p-4 flex flex-col gap-3">
--          <p className="text-[12.5px] text-zinc-400 leading-relaxed">{description}</p>
--
--          {showDuration && (
--            <label className="flex flex-col gap-1 text-[11.5px]">
--              <span className="text-zinc-300 font-medium">{durationLabel}</span>
--              <input
--                type="text"
--                value={duration}
--                onChange={(e) => setDuration(e.target.value)}
--                placeholder={durationPlaceholder}
--                className="bg-[#0c0c0e] border border-[#2d2d36] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] font-mono text-zinc-100 rounded-[2px]"
--              />
--            </label>
--          )}
--
--          {(requireReason || reasonLabel !== '') && defaultReason !== undefined && (requireReason || showDuration || destructive) && (
--            <label className="flex flex-col gap-1 text-[11.5px]">
--              <span className="text-zinc-300 font-medium">
--                {reasonLabel}
--                {requireReason && <span className="text-red-400 ml-1">*</span>}
--              </span>
--              <input
--                type="text"
--                value={reason}
--                onChange={(e) => setReason(e.target.value)}
--                placeholder={reasonPlaceholder}
--                autoFocus
--                className="bg-[#0c0c0e] border border-[#2d2d36] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] text-zinc-100 rounded-[2px]"
--              />
--            </label>
--          )}
--
--          {localError && (
--            <div className="border border-red-900/70 bg-red-950/30 px-2.5 py-1.5 text-[11.5px] text-red-300 rounded-[2px]">
--              {localError}
--            </div>
--          )}
--
--          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#24242b]">
--            <button
--              type="button"
--              disabled={busy}
--              onClick={onCancel}
--              className="px-3 py-1.5 text-[12px] border border-[#2f2f39] bg-[#18181e] hover:border-zinc-500 text-zinc-300 rounded-[2px] cursor-pointer disabled:opacity-50 whitespace-nowrap"
--            >
--              Cancel
--            </button>
--            <button
--              type="submit"
--              disabled={busy}
--              className={`px-3 py-1.5 text-[12px] font-medium rounded-[2px] cursor-pointer disabled:opacity-50 whitespace-nowrap ${
--                destructive
--                  ? 'bg-red-700 hover:bg-red-600 text-white'
--                  : 'bg-zinc-200 hover:bg-white text-zinc-950'
--              }`}
--            >
--              {busy ? 'Working...' : confirmLabel}
--            </button>
--          </div>
--        </form>
--      </div>
--    </div>
--  );
--}
+-      const staffResp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/admin/verify-staff`, {
+-        method: 'POST',
+-        headers: { Authorization: `Bearer ${loginData.token}` },
+-      });
+-      const staffData = (await staffResp.json().catch(() => ({}))) as {
+-        authorized?: boolean;
+-        staff_priority?: number;
+-        error?: string;
+-      };
+-      if (!staffResp.ok || !staffData.authorized) {
+-        clearSessionCookie(res);
+-        res.status(403).json({
+-          error:
+-            staffData.error && !staffData.error.toLowerCase().includes('staff')
+-              ? staffData.error
+-              : 'Not a staff account.',
++          error: loginData.error || 'Invalid admin username or password.',
+         });
+         return;
+       }
+@@ -509,9 +532,9 @@ async function bootstrap() {
+       setSessionCookie(res, loginData.token);
+       res.json({
+         authenticated: true,
+-        card: loginData.card,
++        card: buildAdminOperatorCard(loginData.admin),
+         is_staff: true,
+-        staff_priority: staffData.staff_priority ?? 0,
++        staff_priority: 1000,
+       });
+     } catch {
+       res.status(503).json({ error: 'Rust server is unavailable' });
