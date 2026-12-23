@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Coins,
   LayoutDashboard,
   LogOut,
   ScrollText,
@@ -14,6 +15,7 @@ import type { MeResponse, PlatformStatusResponse } from '../../types/aegis';
 export type NavSection =
   | 'overview'
   | 'players'
+  | 'economy'
   | 'console'
   | 'moderation'
   | 'logs'
@@ -26,6 +28,7 @@ export const NAV_ITEMS: {
 }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'players', label: 'Players', icon: Users },
+  { id: 'economy', label: 'Economy', icon: Coins },
   { id: 'console', label: 'Console', icon: Terminal },
   { id: 'moderation', label: 'Moderation', icon: ShieldAlert },
   { id: 'logs', label: 'Logs', icon: ScrollText },
@@ -65,11 +68,11 @@ export function Sidebar({
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-2 h-5 bg-red-600 shrink-0" aria-hidden="true" />
           <div className="min-w-0">
-            <div className="text-[13px] font-semibold tracking-tight text-zinc-100 leading-none">
-              Aegis Ops
+            <div className="text-[13px] font-semibold tracking-wide text-zinc-100 leading-none">
+              MOLDWARD
             </div>
             <div className="text-[10px] text-zinc-500 font-mono leading-none mt-1">
-              ZServer Admin
+              Quarantine Ops
             </div>
           </div>
         </div>

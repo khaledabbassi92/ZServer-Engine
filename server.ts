@@ -737,8 +737,8 @@ async function bootstrap() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    pushLog('supervisor', `Aegis Admin & Ops Console listening on http://0.0.0.0:${PORT}`);
-    console.log(`Aegis Admin & Ops Console listening on http://0.0.0.0:${PORT}`);
+    pushLog('supervisor', `MOLDWARD Ops Console listening on http://0.0.0.0:${PORT}`);
+    console.log(`MOLDWARD Ops Console listening on http://0.0.0.0:${PORT}`);
   });
 
   const shutdown = () => {

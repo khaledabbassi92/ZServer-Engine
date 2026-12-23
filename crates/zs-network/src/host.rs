@@ -203,6 +203,14 @@ impl GameServerHost {
         );
         world.empty_lobby_grace_secs = config.reconnect_grace_secs as f32;
         world.safe_zone = config.sector.enabled && config.sector.zone_kind == ZoneKind::SafeZone;
+        world.sector_tier = config.sector.sector_tier;
+        world.loot_multiplier = config.sector.loot_multiplier;
+        world.bio_fog_dps = config.sector.bio_fog_dps;
+        world.supply_crates_enabled =
+            config.sector.enabled && config.sector.supply_crates_enabled && !world.safe_zone;
+        world.max_supply_crates = config.sector.max_supply_crates;
+        world.supply_crate_spawn_interval_secs =
+            config.sector.supply_crate_spawn_interval_secs as f32;
 
         let rate_limiter = TokenBucket::new(
             config.network.rate_limit_per_sec,
@@ -1227,7 +1235,7 @@ impl GameServerHost {
                                 } else {
                                     CurrencySource::KillDrop
                                 };
-                                let _ = self
+                                let updated_wallet = self
                                     .store
                                     .adjust_currency(
                                         hit_outcome.event_id,
@@ -1237,7 +1245,8 @@ impl GameServerHost {
                                         0,
                                         cash,
                                     )
-                                    .await;
+                                    .await
+                                    .ok();
 
                                 let dropped = {
                                     let content = self.content.read().await;
@@ -1261,6 +1270,7 @@ impl GameServerHost {
                                 } else {
                                     None
                                 };
+                                let mut loot_event: Option<ServerMessage> = None;
 
                                 if let Some((def, qty)) = dropped {
                                     let bag = self
@@ -1290,6 +1300,13 @@ impl GameServerHost {
                                                 def.display_name
                                             );
                                             notice = Some(loot_msg);
+                                            loot_event = Some(ServerMessage::LootDrop {
+                                                item_id: def.id.clone(),
+                                                display_name: def.display_name.clone(),
+                                                quantity: qty,
+                                                cash_awarded: cash,
+                                                bag_full: false,
+                                            });
                                         }
                                     } else {
                                         notice = Some(format!(
@@ -1299,13 +1316,36 @@ impl GameServerHost {
                                             qty,
                                             def.display_name
                                         ));
+                                        loot_event = Some(ServerMessage::LootDrop {
+                                            item_id: def.id.clone(),
+                                            display_name: def.display_name.clone(),
+                                            quantity: qty,
+                                            cash_awarded: cash,
+                                            bag_full: true,
+                                        });
                                     }
                                 }
 
-                                if let Some(msg) = notice {
-                                    if let Some(sess) =
-                                        self.sessions.read().await.get(&account_id).cloned()
-                                    {
+                                if let Some(sess) =
+                                    self.sessions.read().await.get(&account_id).cloned()
+                                {
+                                    if let Some(w) = updated_wallet {
+                                        let _ = sess.tx.try_send(ServerMessage::WalletUpdate {
+                                            banked_cash: w.banked_cash,
+                                            carried_cash: w.carried_cash,
+                                            delta_banked: 0,
+                                            delta_carried: cash,
+                                            reason: if is_boss {
+                                                "boss_drop".into()
+                                            } else {
+                                                "kill_drop".into()
+                                            },
+                                        });
+                                    }
+                                    if let Some(ev) = loot_event {
+                                        let _ = sess.tx.try_send(ev);
+                                    }
+                                    if let Some(msg) = notice {
                                         let _ = sess.tx.try_send(ServerMessage::Announcement {
                                             actor: "LOOT".into(),
                                             message: msg,
@@ -1415,6 +1455,17 @@ impl GameServerHost {
                         endpoint: public_endpoint,
                         ticket,
                     }),
+                    Err(e) => Some(ServerMessage::Error {
+                        message: e.to_string(),
+                    }),
+                }
+            }
+            ClientMessage::ClaimCrate { crate_id } => {
+                match self
+                    .claim_supply_crate_for_player(account_id, crate_id, 12.0)
+                    .await
+                {
+                    Ok(msg) => Some(msg),
                     Err(e) => Some(ServerMessage::Error {
                         message: e.to_string(),
                     }),
@@ -1707,6 +1758,17 @@ impl GameServerHost {
                                     if let Some(sess) =
                                         self.sessions.read().await.get(&dead_id).cloned()
                                     {
+                                        let summary_items = lost_items
+                                            .iter()
+                                            .map(|(_, id, q)| (id.clone(), *q))
+                                            .collect();
+                                        let _ = sess.tx.try_send(ServerMessage::DeathSummary {
+                                            mode: sector_cfg.death_penalty_mode,
+                                            carried_cash_lost: cash_lost,
+                                            repair_fee,
+                                            bag_items_lost: summary_items,
+                                            durability_lost: durability_loss,
+                                        });
                                         let _ = sess.tx.try_send(ServerMessage::Announcement {
                                             actor: "SECTOR".into(),
                                             message: msg,
@@ -1750,6 +1812,118 @@ impl GameServerHost {
                 last_heartbeat_at: Utc::now(),
             })
             .await
+    }
+
+    pub async fn claim_supply_crate_for_player(
+        &self,
+        account_id: AccountId,
+        crate_id: u64,
+        max_distance: f32,
+    ) -> CoreResult<ServerMessage> {
+        let (server_id, sector_cfg) = {
+            let cfg = self.config.read().await;
+            (cfg.server_id.clone(), cfg.sector.clone())
+        };
+        if !sector_cfg.enabled
+            || !sector_cfg.supply_crates_enabled
+            || sector_cfg.zone_kind == ZoneKind::SafeZone
+        {
+            return Err(CoreError::Validation(
+                "supply crates are not active in this zone".into(),
+            ));
+        }
+
+        let claimed = {
+            let mut world = self.world.write().await;
+            world.claim_supply_crate(account_id, crate_id, max_distance)?
+        };
+
+        let event_id = Uuid::now_v7();
+        let min_cash = sector_cfg.supply_crate_cash_min.max(0);
+        let max_cash = sector_cfg.supply_crate_cash_max.max(min_cash);
+        let span = (max_cash - min_cash) as u64;
+        let entropy = u64::from_le_bytes(event_id.as_bytes()[8..16].try_into().unwrap_or([0; 8]));
+        let base_cash = if span == 0 {
+            min_cash
+        } else {
+            min_cash + (entropy % (span + 1)) as i64
+        };
+        let cash = ((base_cash as f32) * sector_cfg.loot_multiplier.max(0.1)).round() as i64;
+
+        let wallet = self
+            .store
+            .adjust_currency(
+                event_id,
+                account_id,
+                &server_id,
+                CurrencySource::SupplyCrate,
+                0,
+                cash,
+            )
+            .await?;
+
+        let bag_slots = self
+            .sessions
+            .read()
+            .await
+            .get(&account_id)
+            .map(|s| s.bag_slots)
+            .unwrap_or(sector_cfg.base_bag_slots);
+
+        let dropped = {
+            let content = self.content.read().await;
+            roll_loot_drop(&content.items, claimed.tier, false, 0.85).and_then(|(id, qty)| {
+                content.items.get(&id).cloned().map(|def| (def, qty))
+            })
+        };
+
+        let mut granted_item_id = None;
+        let mut granted_qty = 0u32;
+        if let Some((def, qty)) = dropped {
+            let bag = self
+                .store
+                .list_items(account_id, Some(ItemLocation::Bag))
+                .await
+                .unwrap_or_default();
+            let can_stack = bag
+                .iter()
+                .any(|i| i.item_id == def.id && i.quantity < def.max_stack);
+            if can_stack || (bag.len() as u32) < bag_slots {
+                if self
+                    .store
+                    .add_item(
+                        account_id,
+                        &def.id,
+                        qty,
+                        ItemLocation::Bag,
+                        def.max_durability,
+                        def.max_stack,
+                    )
+                    .await
+                    .is_ok()
+                {
+                    granted_item_id = Some(def.id);
+                    granted_qty = qty;
+                }
+            }
+        }
+
+        if let Some(sess) = self.sessions.read().await.get(&account_id).cloned() {
+            let _ = sess.tx.try_send(ServerMessage::WalletUpdate {
+                banked_cash: wallet.banked_cash,
+                carried_cash: wallet.carried_cash,
+                delta_banked: 0,
+                delta_carried: cash,
+                reason: "supply_crate".into(),
+            });
+        }
+
+        Ok(ServerMessage::CrateClaimed {
+            crate_id: claimed.crate_id,
+            cash_awarded: cash,
+            item_id: granted_item_id,
+            quantity: granted_qty,
+        })
     }
 }
 
@@ -1858,7 +2032,7 @@ impl ServerControlBridge for GameServerHost {
             RankRegistry::from_definitions(new_pack.ranks.clone(), new_pack.synergies.clone())?;
 
         // Re-apply sector preset if configured
-        let safe_zone = {
+        let sector_snap = {
             let mut cfg = self.config.write().await;
             if let Some(preset_id) = cfg.sector.sector_preset_id.clone() {
                 if let Some(preset) = new_pack.sectors.get(&preset_id) {
@@ -1869,12 +2043,23 @@ impl ServerControlBridge for GameServerHost {
                     cfg.sector.entry_key_item_id = preset.entry_key_item_id.clone();
                 }
             }
-            cfg.sector.enabled && cfg.sector.zone_kind == ZoneKind::SafeZone
+            cfg.sector.clone()
         };
 
         *self.ranks.write().await = new_ranks;
         *self.content.write().await = new_pack;
-        self.world.write().await.safe_zone = safe_zone;
+        {
+            let mut world = self.world.write().await;
+            world.safe_zone = sector_snap.enabled && sector_snap.zone_kind == ZoneKind::SafeZone;
+            world.sector_tier = sector_snap.sector_tier;
+            world.loot_multiplier = sector_snap.loot_multiplier;
+            world.bio_fog_dps = sector_snap.bio_fog_dps;
+            world.supply_crates_enabled =
+                sector_snap.enabled && sector_snap.supply_crates_enabled && !world.safe_zone;
+            world.max_supply_crates = sector_snap.max_supply_crates;
+            world.supply_crate_spawn_interval_secs =
+                sector_snap.supply_crate_spawn_interval_secs as f32;
+        }
 
         let online_ids: Vec<AccountId> = self.sessions.read().await.keys().copied().collect();
         for id in online_ids {
@@ -1902,5 +2087,50 @@ impl ServerControlBridge for GameServerHost {
 
     async fn content_items(&self) -> HashMap<String, zs_core::ItemDefinition> {
         self.content.read().await.items.clone()
+    }
+
+    async fn apply_bio_filter(&self, account_id: AccountId, duration_secs: u32) -> Option<u64> {
+        self.world
+            .write()
+            .await
+            .apply_bio_filter(account_id, duration_secs)
+    }
+
+    async fn claim_supply_crate(
+        &self,
+        account_id: AccountId,
+        crate_id: u64,
+        max_distance: f32,
+    ) -> CoreResult<String> {
+        match self
+            .claim_supply_crate_for_player(account_id, crate_id, max_distance)
+            .await?
+        {
+            ServerMessage::CrateClaimed {
+                crate_id,
+                cash_awarded,
+                item_id,
+                quantity,
+            } => {
+                let item_txt = match item_id {
+                    Some(id) => format!(" and {quantity}x {id}"),
+                    None => String::new(),
+                };
+                Ok(format!(
+                    "Claimed Supply Crate #{crate_id}: +${cash_awarded} carried cash{item_txt}."
+                ))
+            }
+            _ => Ok(format!("Claimed Supply Crate #{crate_id}.")),
+        }
+    }
+
+    async fn list_supply_crates(&self) -> Vec<zs_zombie::SupplyCrateState> {
+        self.world
+            .read()
+            .await
+            .supply_crates
+            .values()
+            .cloned()
+            .collect()
     }
 }

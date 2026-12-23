@@ -54,4 +54,14 @@ repair_cost_per_point = 2
 market_fee_pct = 0.05
 allow_trade = true
 allow_market = true
-
+stash_upgrade_step = 8
+stash_upgrade_base_cost = 500
+max_stash_slots = 128
+bio_filter_duration_secs = 120
+bio_fog_dps = 2.5
+supply_crates_enabled = true
+max_supply_crates = 3
+supply_crate_spawn_interval_secs = 45
+supply_crate_cash_min = 40
+supply_crate_cash_max = 140
+max_weapon_mods = 3

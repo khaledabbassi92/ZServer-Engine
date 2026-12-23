@@ -47,10 +47,10 @@ export function LoginView({ platformStatus, onAuthenticated }: LoginViewProps) {
           <div className="flex items-center gap-2.5">
             <div className="w-2 h-6 bg-red-600 shrink-0" aria-hidden="true" />
             <div>
-              <h1 className="text-[15px] font-semibold text-zinc-100 leading-none">
-                Aegis Ops
+              <h1 className="text-[15px] font-semibold text-zinc-100 leading-none tracking-wide">
+                MOLDWARD
               </h1>
-              <p className="text-[11px] text-zinc-500 mt-1">ZServer-Engine Staff Console</p>
+              <p className="text-[11px] text-zinc-500 mt-1">Quarantine Ops Console</p>
             </div>
           </div>
           <span className="flex items-center gap-1.5 text-[11px] text-zinc-400">

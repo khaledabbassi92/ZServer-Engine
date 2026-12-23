@@ -39,4 +39,20 @@ pub trait ServerControlBridge: Send + Sync {
     async fn content_items(&self) -> std::collections::HashMap<String, zs_core::ItemDefinition> {
         std::collections::HashMap::new()
     }
+    async fn apply_bio_filter(&self, _account_id: AccountId, _duration_secs: u32) -> Option<u64> {
+        None
+    }
+    async fn claim_supply_crate(
+        &self,
+        _account_id: AccountId,
+        _crate_id: u64,
+        _max_distance: f32,
+    ) -> CoreResult<String> {
+        Err(zs_core::CoreError::Validation(
+            "supply crates unavailable on this bridge".into(),
+        ))
+    }
+    async fn list_supply_crates(&self) -> Vec<zs_zombie::SupplyCrateState> {
+        Vec::new()
+    }
 }

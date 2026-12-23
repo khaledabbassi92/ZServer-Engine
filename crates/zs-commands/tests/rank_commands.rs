@@ -57,6 +57,10 @@ impl ServerControlBridge for Bridge {
             pending_spawns: 0,
             players: vec![],
             zombies: vec![],
+            safe_zone: false,
+            sector_tier: 1,
+            loot_multiplier: 1.0,
+            supply_crates: vec![],
         }
     }
     async fn reload_content(&self) -> CoreResult<String> {

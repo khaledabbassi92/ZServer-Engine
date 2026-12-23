@@ -163,6 +163,11 @@ pub fn build_router(host: Arc<GameServerHost>) -> Router {
         .route("/api/v1/admin/overview", get(admin_overview_handler))
         .route("/api/v1/admin/command", post(admin_command_handler))
         .route("/api/v1/admin/verify-staff", post(verify_staff_handler))
+        .route("/api/v1/admin/economy", get(admin_economy_handler))
+        .route("/api/v1/me/wallet", get(me_wallet_handler))
+        .route("/api/v1/me/items", get(me_items_handler))
+        .route("/api/v1/me/trades", get(me_trades_handler))
+        .route("/api/v1/market", get(market_list_handler))
         .route("/ws", get(ws_upgrade_handler))
         .with_state(host)
 }
@@ -204,6 +209,11 @@ async fn catalog_handler(State(host): State<Arc<GameServerHost>>) -> impl IntoRe
     let mut weapons: Vec<_> = content.weapons.values().cloned().collect();
     weapons.sort_by_key(|w| w.unlock_level);
 
+    let mut items: Vec<_> = content.items.values().cloned().collect();
+    items.sort_by(|a, b| a.min_sector_tier.cmp(&b.min_sector_tier).then(a.id.cmp(&b.id)));
+    let mut sectors: Vec<_> = content.sectors.values().cloned().collect();
+    sectors.sort_by(|a, b| a.tier.cmp(&b.tier).then(a.id.cmp(&b.id)));
+
     Json(serde_json::json!({
         "ranks": content.ranks,
         "synergies": content.synergies,
@@ -211,6 +221,8 @@ async fn catalog_handler(State(host): State<Arc<GameServerHost>>) -> impl IntoRe
         "mutations": content.mutations,
         "weapons": weapons,
         "waves": content.waves,
+        "items": items,
+        "sectors": sectors,
     }))
 }
 
@@ -228,6 +240,7 @@ async fn world_handler(State(host): State<Arc<GameServerHost>>) -> impl IntoResp
         "tick_rate_hz": cfg.tick_rate_hz,
         "max_players": cfg.max_players,
         "global_xp_multiplier": cfg.gameplay.global_xp_multiplier,
+        "sector": sector_json(&cfg.sector),
         "snapshot": snapshot,
         "hive_telemetry": {
             "camping_index": world.hive.telemetry.camping_index,
@@ -241,6 +254,26 @@ async fn world_handler(State(host): State<Arc<GameServerHost>>) -> impl IntoResp
             "last_alert_message": world.hive.last_alert_message,
         }
     }))
+}
+
+fn sector_json(sector: &zs_core::SectorConfig) -> serde_json::Value {
+    serde_json::json!({
+        "enabled": sector.enabled,
+        "sector_preset_id": sector.sector_preset_id,
+        "zone_kind": sector.zone_kind,
+        "safe_zone": sector.enabled && sector.zone_kind == zs_core::ZoneKind::SafeZone,
+        "sector_tier": sector.sector_tier,
+        "loot_multiplier": sector.loot_multiplier,
+        "loot_drop_chance": sector.loot_drop_chance,
+        "death_penalty_mode": sector.death_penalty_mode,
+        "entry_key_item_id": sector.entry_key_item_id,
+        "supply_crates_enabled": sector.supply_crates_enabled,
+        "allow_trade": sector.allow_trade,
+        "allow_market": sector.allow_market,
+        "max_weapon_mods": sector.max_weapon_mods,
+        "bio_fog_dps": sector.bio_fog_dps,
+        "bio_filter_duration_secs": sector.bio_filter_duration_secs,
+    })
 }
 
 async fn bootstrap_status_handler(State(host): State<Arc<GameServerHost>>) -> Response {
@@ -584,6 +617,115 @@ async fn verify_staff_handler(
     } else {
         core_err_to_response(CoreError::Forbidden("staff authority role required".into()))
     }
+}
+
+async fn me_wallet_handler(
+    State(host): State<Arc<GameServerHost>>,
+    headers: HeaderMap,
+) -> Response {
+    let (account_id, _) = match authenticate_bearer(&host, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let sector = host.config.read().await.sector.clone();
+    let wallet = match host
+        .store
+        .get_wallet(
+            account_id,
+            sector.base_stash_slots,
+            sector.starting_banked_cash,
+        )
+        .await
+    {
+        Ok(w) => w,
+        Err(e) => return core_err_to_response(e),
+    };
+    let items = host
+        .store
+        .list_items(account_id, None)
+        .await
+        .unwrap_or_default();
+    let bag_count = items
+        .iter()
+        .filter(|i| i.location == zs_progression::ItemLocation::Bag)
+        .count();
+    let stash_count = items
+        .iter()
+        .filter(|i| i.location == zs_progression::ItemLocation::Stash)
+        .count();
+    Json(serde_json::json!({
+        "wallet": wallet,
+        "bag_count": bag_count,
+        "stash_count": stash_count,
+        "sector": sector_json(&sector),
+    }))
+    .into_response()
+}
+
+async fn me_items_handler(
+    State(host): State<Arc<GameServerHost>>,
+    headers: HeaderMap,
+) -> Response {
+    let (account_id, _) = match authenticate_bearer(&host, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match host.store.list_items(account_id, None).await {
+        Ok(items) => Json(serde_json::json!({ "items": items })).into_response(),
+        Err(e) => core_err_to_response(e),
+    }
+}
+
+async fn me_trades_handler(
+    State(host): State<Arc<GameServerHost>>,
+    headers: HeaderMap,
+) -> Response {
+    let (account_id, _) = match authenticate_bearer(&host, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match host.store.list_trade_offers(account_id).await {
+        Ok(trades) => Json(serde_json::json!({ "trades": trades })).into_response(),
+        Err(e) => core_err_to_response(e),
+    }
+}
+
+async fn market_list_handler(State(host): State<Arc<GameServerHost>>) -> Response {
+    match host.store.list_market_listings(50).await {
+        Ok(listings) => Json(serde_json::json!({ "listings": listings })).into_response(),
+        Err(e) => core_err_to_response(e),
+    }
+}
+
+async fn admin_economy_handler(
+    State(host): State<Arc<GameServerHost>>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match authenticate_admin_or_player(&host, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if let AdminOrPlayerCaller::Player(actor_id, _) = caller {
+        if let Err(e) = host.require_permission(actor_id, "mod.inspect").await {
+            return core_err_to_response(e);
+        }
+    }
+    let overview = match host.store.economy_overview().await {
+        Ok(o) => o,
+        Err(e) => return core_err_to_response(e),
+    };
+    let open_listings = host
+        .store
+        .list_market_listings(25)
+        .await
+        .unwrap_or_default();
+    let sector = host.config.read().await.sector.clone();
+    Json(serde_json::json!({
+        "overview": overview,
+        "open_listings": open_listings,
+        "sector": sector_json(&sector),
+    }))
+    .into_response()
 }
 
 async fn ws_upgrade_handler(

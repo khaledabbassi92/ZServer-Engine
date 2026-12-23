@@ -38,6 +38,9 @@ pub enum ClientMessage {
     RequestTransfer {
         target_server_id: String,
     },
+    ClaimCrate {
+        crate_id: u64,
+    },
     Ping {
         ts_ms: u64,
     },
@@ -59,6 +62,33 @@ pub enum ServerMessage {
     CombatResult {
         hit: CombatHitOutcome,
         xp: Option<XpAwardOutcome>,
+    },
+    WalletUpdate {
+        banked_cash: i64,
+        carried_cash: i64,
+        delta_banked: i64,
+        delta_carried: i64,
+        reason: String,
+    },
+    LootDrop {
+        item_id: String,
+        display_name: String,
+        quantity: u32,
+        cash_awarded: i64,
+        bag_full: bool,
+    },
+    DeathSummary {
+        mode: zs_core::DeathPenaltyMode,
+        carried_cash_lost: i64,
+        repair_fee: i64,
+        bag_items_lost: Vec<(String, u32)>,
+        durability_lost: i32,
+    },
+    CrateClaimed {
+        crate_id: u64,
+        cash_awarded: i64,
+        item_id: Option<String>,
+        quantity: u32,
     },
     ChatBroadcast {
         sender_name: String,

@@ -74,6 +74,16 @@ export function OverviewPage({
         ['Alive Zombies', String(world.snapshot.alive_zombies)],
         ['Pending Spawns', String(world.snapshot.pending_spawns)],
         ['XP Multiplier', `${world.global_xp_multiplier}x`],
+        ...(world.sector
+          ? ([
+              [
+                'Sector',
+                `${world.sector.safe_zone ? 'Safe Zone' : 'Quarantine'} (T${world.sector.sector_tier})`,
+              ],
+              ['Loot Multiplier', `${world.sector.loot_multiplier.toFixed(2)}x`],
+              ['Supply Crates', String(world.snapshot.supply_crates?.length ?? 0)],
+            ] as [string, string][])
+          : []),
       ]
     : [];
 

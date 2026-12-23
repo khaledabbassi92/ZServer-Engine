@@ -12,8 +12,8 @@ use uuid::Uuid;
 use zs_core::security::validate_new_username;
 use zs_core::{AccountId, CoreError, CoreResult, SessionId};
 use zs_progression::{
-    CurrencySource, ExtractOutcome, ItemLocation, MarketListing, PlayerInventoryFoundation,
-    PlayerItem, PlayerStats, PlayerWallet, TradeOffer, XpSource,
+    CurrencySource, EconomyOverview, ExtractOutcome, ItemLocation, MarketListing,
+    PlayerInventoryFoundation, PlayerItem, PlayerStats, PlayerWallet, TradeOffer, XpSource,
 };
 use zs_ranks::{PlayerRankAssignment, RankAuditEntry};
 
@@ -2507,6 +2507,269 @@ impl PlatformStore for PostgresStore {
             status: "accepted".to_string(),
             created_at,
             resolved_at: Some(now),
+        })
+    }
+
+    async fn attach_weapon_mod(
+        &self,
+        account_id: AccountId,
+        weapon_instance_id: Uuid,
+        mod_instance_id: Uuid,
+        max_mods: usize,
+    ) -> CoreResult<PlayerItem> {
+        if weapon_instance_id == mod_instance_id {
+            return Err(CoreError::Validation(
+                "cannot attach an item to itself".into(),
+            ));
+        }
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        let w_row = sqlx::query(
+            "SELECT instance_id, account_id, item_id, quantity, location, durability, max_durability, mods_json, equipped_slot, updated_at
+             FROM player_items WHERE instance_id = $1 AND account_id = $2 FOR UPDATE",
+        )
+        .bind(weapon_instance_id)
+        .bind(account_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_err)?
+        .ok_or_else(|| CoreError::NotFound("target weapon not found".into()))?;
+        let mut weapon = row_to_item_pg(&w_row);
+
+        if weapon.mods.len() >= max_mods.max(1) {
+            return Err(CoreError::Validation(format!(
+                "weapon already has the maximum of {max_mods} mods attached"
+            )));
+        }
+
+        let m_row = sqlx::query(
+            "SELECT item_id, quantity FROM player_items WHERE instance_id = $1 AND account_id = $2 FOR UPDATE",
+        )
+        .bind(mod_instance_id)
+        .bind(account_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_err)?
+        .ok_or_else(|| CoreError::NotFound("mod item not found".into()))?;
+        let mod_item_id: String = m_row.get("item_id");
+        let mod_qty: i32 = m_row.get("quantity");
+
+        if weapon.mods.iter().any(|existing| existing == &mod_item_id) {
+            return Err(CoreError::Conflict(format!(
+                "weapon already has `{mod_item_id}` attached"
+            )));
+        }
+
+        let removed = if mod_qty > 1 {
+            sqlx::query(
+                "UPDATE player_items SET quantity = quantity - 1, updated_at = $1
+                 WHERE instance_id = $2 AND account_id = $3 AND quantity > 1",
+            )
+            .bind(now)
+            .bind(mod_instance_id)
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?
+            .rows_affected()
+        } else {
+            sqlx::query(
+                "DELETE FROM player_items WHERE instance_id = $1 AND account_id = $2 AND quantity = 1",
+            )
+            .bind(mod_instance_id)
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?
+            .rows_affected()
+        };
+        if removed == 0 {
+            return Err(CoreError::Conflict("mod item no longer available".into()));
+        }
+
+        weapon.mods.push(mod_item_id);
+        let mods_json = serde_json::to_string(&weapon.mods)
+            .map_err(|e| CoreError::Internal(format!("serialize mods: {e}")))?;
+        sqlx::query("UPDATE player_items SET mods_json = $1, updated_at = $2 WHERE instance_id = $3 AND account_id = $4")
+            .bind(&mods_json)
+            .bind(now)
+            .bind(weapon_instance_id)
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+
+        tx.commit().await.map_err(map_err)?;
+        weapon.updated_at = now;
+        Ok(weapon)
+    }
+
+    async fn detach_weapon_mod(
+        &self,
+        account_id: AccountId,
+        weapon_instance_id: Uuid,
+        mod_item_id: &str,
+        dest: ItemLocation,
+        max_durability: i32,
+        max_stack: u32,
+    ) -> CoreResult<PlayerItem> {
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        let w_row = sqlx::query(
+            "SELECT instance_id, account_id, item_id, quantity, location, durability, max_durability, mods_json, equipped_slot, updated_at
+             FROM player_items WHERE instance_id = $1 AND account_id = $2 FOR UPDATE",
+        )
+        .bind(weapon_instance_id)
+        .bind(account_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_err)?
+        .ok_or_else(|| CoreError::NotFound("target weapon not found".into()))?;
+        let mut weapon = row_to_item_pg(&w_row);
+
+        let pos = weapon
+            .mods
+            .iter()
+            .position(|m| m.eq_ignore_ascii_case(mod_item_id))
+            .ok_or_else(|| CoreError::NotFound(format!("mod `{mod_item_id}` not attached")))?;
+        let removed_mod = weapon.mods.remove(pos);
+
+        let mods_json = serde_json::to_string(&weapon.mods)
+            .map_err(|e| CoreError::Internal(format!("serialize mods: {e}")))?;
+        sqlx::query("UPDATE player_items SET mods_json = $1, updated_at = $2 WHERE instance_id = $3 AND account_id = $4")
+            .bind(&mods_json)
+            .bind(now)
+            .bind(weapon_instance_id)
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+
+        pg_add_item_tx(
+            &mut tx,
+            account_id,
+            &removed_mod,
+            1,
+            dest,
+            max_durability,
+            max_stack,
+            now,
+        )
+        .await?;
+
+        tx.commit().await.map_err(map_err)?;
+        weapon.updated_at = now;
+        Ok(weapon)
+    }
+
+    async fn upgrade_stash_slots(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+        add_slots: u32,
+        cost: i64,
+        max_slots: u32,
+    ) -> CoreResult<PlayerWallet> {
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        let cur = sqlx::query(
+            "SELECT banked_cash, carried_cash, stash_slots FROM player_wallets WHERE account_id = $1 FOR UPDATE",
+        )
+        .bind(account_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_err)?
+        .ok_or_else(|| CoreError::NotFound("wallet not found; open /wallet first".into()))?;
+        let cur_slots: i32 = cur.get("stash_slots");
+        if cur_slots as u32 >= max_slots {
+            return Err(CoreError::Validation(format!(
+                "stash is already at maximum capacity ({max_slots} slots)"
+            )));
+        }
+        let next_slots = (cur_slots as u32).saturating_add(add_slots).min(max_slots);
+
+        let updated = sqlx::query(
+            "UPDATE player_wallets SET banked_cash = banked_cash - $1, stash_slots = $2, updated_at = $3
+             WHERE account_id = $4 AND banked_cash >= $1",
+        )
+        .bind(cost)
+        .bind(next_slots as i32)
+        .bind(now)
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?
+        .rows_affected();
+        if updated == 0 {
+            return Err(CoreError::Validation(format!(
+                "insufficient banked cash (requires ${cost})"
+            )));
+        }
+
+        sqlx::query(
+            "INSERT INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+             VALUES ($1, $2, $3, $4, $5, 0, $6)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(account_id)
+        .bind(server_id)
+        .bind(CurrencySource::StashUpgrade.as_str())
+        .bind(-cost)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        let row = sqlx::query(
+            "SELECT banked_cash, carried_cash, stash_slots FROM player_wallets WHERE account_id = $1",
+        )
+        .bind(account_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+
+        Ok(PlayerWallet {
+            account_id,
+            banked_cash: row.get("banked_cash"),
+            carried_cash: row.get("carried_cash"),
+            stash_slots: row.get::<i32, _>("stash_slots") as u32,
+            updated_at: now,
+        })
+    }
+
+    async fn economy_overview(&self) -> CoreResult<EconomyOverview> {
+        let w = sqlx::query(
+            "SELECT COUNT(*)::BIGINT AS cnt, COALESCE(SUM(banked_cash), 0)::BIGINT AS banked, COALESCE(SUM(carried_cash), 0)::BIGINT AS carried FROM player_wallets",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_err)?;
+        let items = sqlx::query("SELECT COUNT(*)::BIGINT AS cnt FROM player_items")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_err)?;
+        let market = sqlx::query(
+            "SELECT COUNT(*)::BIGINT AS cnt FROM market_listings WHERE sold_at IS NULL AND cancelled_at IS NULL",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_err)?;
+        let trades = sqlx::query("SELECT COUNT(*)::BIGINT AS cnt FROM trade_offers WHERE status = 'pending'")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_err)?;
+
+        Ok(EconomyOverview {
+            wallets_count: w.get("cnt"),
+            total_banked_cash: w.get("banked"),
+            total_carried_cash: w.get("carried"),
+            total_items: items.get("cnt"),
+            open_market_listings: market.get("cnt"),
+            pending_trades: trades.get("cnt"),
         })
     }
 }

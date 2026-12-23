@@ -51,6 +51,8 @@ pub enum CurrencySource {
     MarketSale,
     MarketPurchase,
     Trade,
+    SupplyCrate,
+    StashUpgrade,
     AdminGrant,
 }
 
@@ -70,6 +72,8 @@ impl CurrencySource {
             Self::MarketSale => "market_sale",
             Self::MarketPurchase => "market_purchase",
             Self::Trade => "trade",
+            Self::SupplyCrate => "supply_crate",
+            Self::StashUpgrade => "stash_upgrade",
             Self::AdminGrant => "admin_grant",
         }
     }
@@ -152,6 +156,27 @@ pub struct ExtractOutcome {
     pub cash_banked: i64,
     pub items_stashed: u32,
     pub new_banked_cash: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EconomyOverview {
+    pub wallets_count: i64,
+    pub total_banked_cash: i64,
+    pub total_carried_cash: i64,
+    pub total_items: i64,
+    pub open_market_listings: i64,
+    pub pending_trades: i64,
+}
+
+/// Computes the escalating banked-cash price for the next stash-slot upgrade tier.
+pub fn stash_upgrade_cost(
+    current_slots: u32,
+    base_slots: u32,
+    step: u32,
+    base_cost: i64,
+) -> i64 {
+    let tiers_bought = current_slots.saturating_sub(base_slots) / step.max(1);
+    (base_cost.max(0) as f64 * 1.5_f64.powi(tiers_bought as i32)).round() as i64
 }
 
 /// Computes carried cash awarded for eliminating an infected entity in a quarantine sector.

@@ -39,6 +39,15 @@ pub struct PlayerEntityState {
     pub equipped_weapon: String,
     pub last_fire_ms: u64,
     pub level: u32,
+    #[serde(default)]
+    pub bio_filter_until_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupplyCrateState {
+    pub crate_id: u64,
+    pub position: Vec3,
+    pub tier: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +107,14 @@ pub struct WorldSnapshot {
     pub pending_spawns: usize,
     pub players: Vec<PlayerEntityState>,
     pub zombies: Vec<ZombieEntityState>,
+    #[serde(default)]
+    pub safe_zone: bool,
+    #[serde(default)]
+    pub sector_tier: u32,
+    #[serde(default = "default_one")]
+    pub loot_multiplier: f32,
+    #[serde(default)]
+    pub supply_crates: Vec<SupplyCrateState>,
 }
 
 const ARENA_HALF_EXTENT: f32 = 30.0;
@@ -122,6 +139,15 @@ pub struct ZombieWorld {
     pub intermission_secs: f32,
     pub empty_lobby_grace_secs: f32,
     pub safe_zone: bool,
+    pub sector_tier: u32,
+    pub loot_multiplier: f32,
+    pub bio_fog_dps: f32,
+    pub supply_crates_enabled: bool,
+    pub max_supply_crates: usize,
+    pub supply_crate_spawn_interval_secs: f32,
+    supply_crate_timer_secs: f32,
+    pub supply_crates: HashMap<u64, SupplyCrateState>,
+    next_crate_id: u64,
     empty_lobby_timer_secs: f32,
     pub players: HashMap<AccountId, PlayerEntityState>,
     pub zombies: HashMap<u64, ZombieEntityState>,
@@ -149,6 +175,15 @@ impl ZombieWorld {
             intermission_secs: intermission_secs as f32,
             empty_lobby_grace_secs: 90.0,
             safe_zone: false,
+            sector_tier: 1,
+            loot_multiplier: 1.0,
+            bio_fog_dps: 2.5,
+            supply_crates_enabled: true,
+            max_supply_crates: 3,
+            supply_crate_spawn_interval_secs: 45.0,
+            supply_crate_timer_secs: 15.0,
+            supply_crates: HashMap::new(),
+            next_crate_id: 1,
             empty_lobby_timer_secs: 0.0,
             players: HashMap::new(),
             zombies: HashMap::new(),
@@ -196,6 +231,7 @@ impl ZombieWorld {
                 equipped_weapon: DEFAULT_STARTING_WEAPON.to_string(),
                 last_fire_ms: 0,
                 level,
+                bio_filter_until_ms: 0,
             });
     }
 
@@ -260,6 +296,61 @@ impl ZombieWorld {
         let next = (p.hp + amount.max(0.0)).min(p.max_hp);
         p.hp = next;
         Some(next)
+    }
+
+    pub fn apply_bio_filter(&mut self, account_id: AccountId, duration_secs: u32) -> Option<u64> {
+        let p = self.players.get_mut(&account_id)?;
+        let dur_ms = (duration_secs as u64).saturating_mul(1000);
+        let base = p.bio_filter_until_ms.max(self.sim_time_ms);
+        p.bio_filter_until_ms = base.saturating_add(dur_ms);
+        Some(p.bio_filter_until_ms)
+    }
+
+    pub fn spawn_supply_crate(&mut self, pos: Option<Vec3>) -> u64 {
+        let id = self.next_crate_id;
+        self.next_crate_id += 1;
+        let position = pos.unwrap_or_else(|| {
+            let mut rng = rand::thread_rng();
+            let x = rng.gen_range(-18.0..18.0);
+            let z = rng.gen_range(-18.0..18.0);
+            Vec3::new(x, 0.0, z)
+        });
+        self.supply_crates.insert(
+            id,
+            SupplyCrateState {
+                crate_id: id,
+                position,
+                tier: self.sector_tier,
+            },
+        );
+        id
+    }
+
+    pub fn claim_supply_crate(
+        &mut self,
+        account_id: AccountId,
+        crate_id: u64,
+        max_distance: f32,
+    ) -> CoreResult<SupplyCrateState> {
+        let player_pos = self
+            .players
+            .get(&account_id)
+            .filter(|p| p.alive)
+            .map(|p| p.position)
+            .ok_or_else(|| CoreError::Validation("must be alive in sector to claim crate".into()))?;
+        let crate_pos = self
+            .supply_crates
+            .get(&crate_id)
+            .map(|c| c.position)
+            .ok_or_else(|| CoreError::NotFound(format!("supply crate #{crate_id} not found")))?;
+        if max_distance > 0.0 && player_pos.distance_to(&crate_pos) > max_distance {
+            return Err(CoreError::Validation(format!(
+                "move closer to supply crate #{crate_id} (within {max_distance:.0}m)"
+            )));
+        }
+        self.supply_crates
+            .remove(&crate_id)
+            .ok_or_else(|| CoreError::NotFound(format!("supply crate #{crate_id} already claimed")))
     }
 
     pub fn remove_player(&mut self, account_id: AccountId) {
@@ -566,6 +657,41 @@ impl ZombieWorld {
                 self.tick_spawning(dt_secs, content);
                 self.tick_zombie_ai_and_attacks(dt_secs, &mut events.player_deaths);
 
+                // Periodic supply crate drops inside quarantine sectors.
+                if !self.safe_zone
+                    && self.supply_crates_enabled
+                    && self.supply_crates.len() < self.max_supply_crates
+                {
+                    self.supply_crate_timer_secs -= dt_secs;
+                    if self.supply_crate_timer_secs <= 0.0 {
+                        self.spawn_supply_crate(None);
+                        self.supply_crate_timer_secs = self.supply_crate_spawn_interval_secs.max(10.0);
+                    }
+                }
+
+                // BIO_FOG environmental hazard mitigated by active BIO_FILTER buff.
+                if !self.safe_zone
+                    && self.bio_fog_dps > 0.0
+                    && self
+                        .active_event
+                        .as_ref()
+                        .map(|e| e.id == "BIO_FOG")
+                        .unwrap_or(false)
+                {
+                    let sim_ms = self.sim_time_ms;
+                    let dmg = self.bio_fog_dps * dt_secs;
+                    for p in self.players.values_mut() {
+                        if p.alive && p.bio_filter_until_ms <= sim_ms {
+                            p.hp -= dmg;
+                            if p.hp <= 0.0 {
+                                p.hp = 0.0;
+                                p.alive = false;
+                                events.player_deaths.push(p.account_id);
+                            }
+                        }
+                    }
+                }
+
                 if self.players.values().all(|p| !p.alive) {
                     let failed_wave = self.wave_number;
                     events.squad_wiped = Some(failed_wave);
@@ -768,6 +894,10 @@ impl ZombieWorld {
             pending_spawns: self.pending_spawn_queue.len(),
             players: self.players.values().cloned().collect(),
             zombies: self.zombies.values().cloned().collect(),
+            safe_zone: self.safe_zone,
+            sector_tier: self.sector_tier,
+            loot_multiplier: self.loot_multiplier,
+            supply_crates: self.supply_crates.values().cloned().collect(),
         }
     }
 }

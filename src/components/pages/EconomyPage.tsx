@@ -1,0 +1,281 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { dispatchServerCommand, fetchAdminEconomy } from '../../api/client';
+import type { AdminEconomyResponse } from '../../types/aegis';
+import { Notice } from '../ui/Notice';
+
+interface EconomyPageProps {
+  onRefresh?: () => Promise<void>;
+}
+
+function fmtCash(n: number): string {
+  return `$${n.toLocaleString()}`;
+}
+
+export function EconomyPage({ onRefresh }: EconomyPageProps) {
+  const [data, setData] = useState<AdminEconomyResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+
+  const [username, setUsername] = useState('');
+  const [amount, setAmount] = useState('500');
+  const [bucket, setBucket] = useState<'banked' | 'carried'>('banked');
+  const [busy, setBusy] = useState(false);
+
+  const loadEconomy = useCallback(async () => {
+    try {
+      const res = await fetchAdminEconomy();
+      setData(res);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load economy data.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadEconomy();
+    const timer = window.setInterval(() => {
+      void loadEconomy();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [loadEconomy]);
+
+  async function handleGiveCash(e: React.FormEvent) {
+    e.preventDefault();
+    setNotice(null);
+    const cleanUser = username.trim();
+    const parsedAmount = Number(amount);
+    if (!cleanUser) {
+      setNotice({ tone: 'error', text: 'Enter a player username.' });
+      return;
+    }
+    if (!Number.isInteger(parsedAmount) || parsedAmount === 0) {
+      setNotice({ tone: 'error', text: 'Enter a non-zero integer amount.' });
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await dispatchServerCommand(`/economy give ${cleanUser} ${parsedAmount} ${bucket}`);
+      setNotice({
+        tone: res.ok ? 'ok' : 'error',
+        text: res.lines.join(' ') || (res.ok ? 'Cash updated.' : 'Command failed.'),
+      });
+      await loadEconomy();
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Failed to adjust currency.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const ov = data?.overview;
+  const sector = data?.sector;
+  const listings = data?.open_listings ?? [];
+
+  return (
+    <div className="flex flex-col gap-4">
+      {error && (
+        <Notice tone="error" title="Economy API error">
+          {error}
+        </Notice>
+      )}
+
+      {/* Sector rules strip */}
+      {sector && (
+        <div className="grid grid-cols-2 md:grid-cols-6 border border-[#24242b] bg-[#121216] divide-y md:divide-y-0 md:divide-x divide-[#24242b]">
+          <div className="px-3.5 py-2.5">
+            <div className="text-[10.5px] text-zinc-500">Zone</div>
+            <div className="text-[12.5px] font-mono text-zinc-100 mt-0.5">
+              {sector.safe_zone ? 'Safe Zone' : 'Quarantine'}
+            </div>
+          </div>
+          <div className="px-3.5 py-2.5">
+            <div className="text-[10.5px] text-zinc-500">Tier</div>
+            <div className="text-[12.5px] font-mono tabular-nums text-zinc-100 mt-0.5">
+              T{sector.sector_tier}
+            </div>
+          </div>
+          <div className="px-3.5 py-2.5">
+            <div className="text-[10.5px] text-zinc-500">Loot Mult</div>
+            <div className="text-[12.5px] font-mono tabular-nums text-zinc-100 mt-0.5">
+              {sector.loot_multiplier.toFixed(2)}x
+            </div>
+          </div>
+          <div className="px-3.5 py-2.5">
+            <div className="text-[10.5px] text-zinc-500">Death Mode</div>
+            <div className="text-[12px] font-mono text-zinc-200 mt-0.5 truncate">
+              {sector.death_penalty_mode.replace(/_/g, ' ')}
+            </div>
+          </div>
+          <div className="px-3.5 py-2.5">
+            <div className="text-[10.5px] text-zinc-500">Crates</div>
+            <div className="text-[12.5px] font-mono text-zinc-200 mt-0.5">
+              {sector.supply_crates_enabled ? 'ON' : 'OFF'}
+            </div>
+          </div>
+          <div className="px-3.5 py-2.5">
+            <div className="text-[10.5px] text-zinc-500">Trade / Market</div>
+            <div className="text-[12.5px] font-mono text-zinc-200 mt-0.5">
+              {sector.allow_trade ? 'ON' : 'OFF'} / {sector.allow_market ? 'ON' : 'OFF'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Aggregate metrics strip */}
+      <div className="grid grid-cols-2 md:grid-cols-6 border border-[#24242b] bg-[#121216] divide-y md:divide-y-0 md:divide-x divide-[#24242b]">
+        <div className="px-3.5 py-3">
+          <div className="text-[11px] text-zinc-500">Wallets</div>
+          <div className="text-[15px] font-semibold font-mono tabular-nums text-zinc-100 mt-0.5">
+            {ov ? ov.wallets_count.toLocaleString() : '—'}
+          </div>
+        </div>
+        <div className="px-3.5 py-3">
+          <div className="text-[11px] text-zinc-500">Banked Cash</div>
+          <div className="text-[15px] font-semibold font-mono tabular-nums text-emerald-400 mt-0.5">
+            {ov ? fmtCash(ov.total_banked_cash) : '—'}
+          </div>
+        </div>
+        <div className="px-3.5 py-3">
+          <div className="text-[11px] text-zinc-500">Carried Cash</div>
+          <div className="text-[15px] font-semibold font-mono tabular-nums text-amber-400 mt-0.5">
+            {ov ? fmtCash(ov.total_carried_cash) : '—'}
+          </div>
+        </div>
+        <div className="px-3.5 py-3">
+          <div className="text-[11px] text-zinc-500">Total Items</div>
+          <div className="text-[15px] font-semibold font-mono tabular-nums text-zinc-100 mt-0.5">
+            {ov ? ov.total_items.toLocaleString() : '—'}
+          </div>
+        </div>
+        <div className="px-3.5 py-3">
+          <div className="text-[11px] text-zinc-500">Market Listings</div>
+          <div className="text-[15px] font-semibold font-mono tabular-nums text-zinc-100 mt-0.5">
+            {ov ? ov.open_market_listings.toLocaleString() : '—'}
+          </div>
+        </div>
+        <div className="px-3.5 py-3">
+          <div className="text-[11px] text-zinc-500">Pending Trades</div>
+          <div className="text-[15px] font-semibold font-mono tabular-nums text-zinc-100 mt-0.5">
+            {ov ? ov.pending_trades.toLocaleString() : '—'}
+          </div>
+        </div>
+      </div>
+
+      {/* Main two-column area */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        {/* Quick Cash Adjust */}
+        <section className="xl:col-span-4 border border-[#24242b] bg-[#121216]">
+          <div className="px-3.5 py-2.5 border-b border-[#24242b]">
+            <h2 className="text-[12px] font-semibold text-zinc-200">Quick Cash Grant / Deduct</h2>
+          </div>
+          <form onSubmit={(e) => void handleGiveCash(e)} className="p-3.5 flex flex-col gap-3">
+            <label className="flex flex-col gap-1 text-[11.5px]">
+              <span className="text-zinc-400">Username</span>
+              <input
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="Player username"
+                className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] text-zinc-100 rounded-[2px]"
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="flex flex-col gap-1 text-[11.5px]">
+                <span className="text-zinc-400">Amount (+/-)</span>
+                <input
+                  type="number"
+                  step={1}
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] font-mono tabular-nums text-zinc-100 rounded-[2px]"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[11.5px]">
+                <span className="text-zinc-400">Bucket</span>
+                <select
+                  value={bucket}
+                  onChange={(e) => setBucket(e.target.value as 'banked' | 'carried')}
+                  className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-2 py-1.5 text-[12px] text-zinc-100 rounded-[2px]"
+                >
+                  <option value="banked">Banked</option>
+                  <option value="carried">Carried</option>
+                </select>
+              </label>
+            </div>
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full py-1.5 bg-red-700 hover:bg-red-600 disabled:opacity-50 text-white text-[12px] font-medium rounded-[2px] cursor-pointer transition-colors"
+            >
+              {busy ? 'Applying...' : 'Apply Adjustment'}
+            </button>
+            {notice && (
+              <Notice tone={notice.tone === 'ok' ? 'ok' : 'error'}>{notice.text}</Notice>
+            )}
+          </form>
+        </section>
+
+        {/* Open Market Listings */}
+        <section className="xl:col-span-8 border border-[#24242b] bg-[#121216]">
+          <div className="px-3.5 py-2.5 border-b border-[#24242b] flex items-center justify-between">
+            <h2 className="text-[12px] font-semibold text-zinc-200">
+              Open Market Listings ({listings.length})
+            </h2>
+            <button
+              type="button"
+              onClick={() => void loadEconomy()}
+              className="text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
+            >
+              Reload
+            </button>
+          </div>
+          {listings.length === 0 ? (
+            <div className="px-3.5 py-8 text-[12px] text-zinc-500 text-center">
+              No open flea-market listings right now.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-[12px]">
+                <thead className="bg-[#0e0e12] border-b border-[#24242b] text-[10.5px] text-zinc-500">
+                  <tr>
+                    <th className="px-3.5 py-2 font-medium">Listing</th>
+                    <th className="px-3 py-2 font-medium">Item</th>
+                    <th className="px-3 py-2 font-medium text-right">Qty</th>
+                    <th className="px-3 py-2 font-medium text-right">Price</th>
+                    <th className="px-3.5 py-2 font-medium">Seller</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1d1d23]">
+                  {listings.map((l) => (
+                    <tr key={l.listing_id} className="hover:bg-[#17171d]">
+                      <td className="px-3.5 py-2 font-mono text-[11px] text-zinc-500">
+                        {l.listing_id.slice(0, 8)}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[11.5px] text-zinc-200">
+                        {l.item_id}
+                      </td>
+                      <td className="px-3 py-2 font-mono tabular-nums text-right text-zinc-300">
+                        {l.quantity}
+                      </td>
+                      <td className="px-3 py-2 font-mono tabular-nums text-right text-emerald-400">
+                        {fmtCash(l.price_cash)}
+                      </td>
+                      <td className="px-3.5 py-2 font-mono text-[11px] text-zinc-500">
+                        {l.seller_account_id.slice(0, 8)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

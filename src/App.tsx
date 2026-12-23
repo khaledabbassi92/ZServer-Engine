@@ -11,6 +11,7 @@ import {
 } from './api/client';
 import { LoginView } from './components/LoginView';
 import { ConsolePage } from './components/pages/ConsolePage';
+import { EconomyPage } from './components/pages/EconomyPage';
 import { LogsPage } from './components/pages/LogsPage';
 import { ModerationPage } from './components/pages/ModerationPage';
 import { OverviewPage } from './components/pages/OverviewPage';
@@ -30,6 +31,7 @@ import type {
 const VALID_SECTIONS: NavSection[] = [
   'overview',
   'players',
+  'economy',
   'console',
   'moderation',
   'logs',
@@ -49,6 +51,10 @@ const SECTION_META: Record<NavSection, { title: string; description: string }> =
   players: {
     title: 'Players',
     description: 'Search accounts, inspect profiles and permissions, manage ranks, and moderate players.',
+  },
+  economy: {
+    title: 'Economy',
+    description: 'Sector rules, persistent cash & item totals, quick cash adjustments, and market listings.',
   },
   console: {
     title: 'Console',
@@ -335,6 +341,10 @@ export default function App() {
               onClearInitialUsername={() => setPendingPlayerUsername(null)}
               onRefresh={refreshAll}
             />
+          )}
+
+          {activeSection === 'economy' && (
+            <EconomyPage onRefresh={refreshAll} />
           )}
 
           {activeSection === 'console' && (

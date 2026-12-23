@@ -118,6 +118,36 @@ fn default_starting_cash() -> i64 {
 fn default_market_fee_pct() -> f32 {
     0.05
 }
+fn default_stash_upgrade_step() -> u32 {
+    8
+}
+fn default_stash_upgrade_base_cost() -> i64 {
+    500
+}
+fn default_max_stash_slots() -> u32 {
+    128
+}
+fn default_bio_filter_duration_secs() -> u32 {
+    120
+}
+fn default_bio_fog_dps() -> f32 {
+    2.5
+}
+fn default_max_supply_crates() -> usize {
+    3
+}
+fn default_supply_crate_spawn_interval_secs() -> u32 {
+    45
+}
+fn default_supply_crate_cash_min() -> i64 {
+    40
+}
+fn default_supply_crate_cash_max() -> i64 {
+    140
+}
+fn default_max_weapon_mods() -> usize {
+    3
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SectorConfig {
@@ -147,6 +177,12 @@ pub struct SectorConfig {
     pub base_bag_slots: u32,
     #[serde(default = "default_stash_slots")]
     pub base_stash_slots: u32,
+    #[serde(default = "default_stash_upgrade_step")]
+    pub stash_upgrade_step: u32,
+    #[serde(default = "default_stash_upgrade_base_cost")]
+    pub stash_upgrade_base_cost: i64,
+    #[serde(default = "default_max_stash_slots")]
+    pub max_stash_slots: u32,
     #[serde(default = "default_starting_cash")]
     pub starting_banked_cash: i64,
     #[serde(default = "default_repair_cost_per_point")]
@@ -159,6 +195,22 @@ pub struct SectorConfig {
     pub allow_market: bool,
     #[serde(default)]
     pub entry_key_item_id: Option<String>,
+    #[serde(default = "default_bio_filter_duration_secs")]
+    pub bio_filter_duration_secs: u32,
+    #[serde(default = "default_bio_fog_dps")]
+    pub bio_fog_dps: f32,
+    #[serde(default = "default_true_sec")]
+    pub supply_crates_enabled: bool,
+    #[serde(default = "default_max_supply_crates")]
+    pub max_supply_crates: usize,
+    #[serde(default = "default_supply_crate_spawn_interval_secs")]
+    pub supply_crate_spawn_interval_secs: u32,
+    #[serde(default = "default_supply_crate_cash_min")]
+    pub supply_crate_cash_min: i64,
+    #[serde(default = "default_supply_crate_cash_max")]
+    pub supply_crate_cash_max: i64,
+    #[serde(default = "default_max_weapon_mods")]
+    pub max_weapon_mods: usize,
 }
 
 impl Default for SectorConfig {
@@ -175,12 +227,23 @@ impl Default for SectorConfig {
             death_bag_loss_pct: 0.35,
             base_bag_slots: 8,
             base_stash_slots: 32,
+            stash_upgrade_step: 8,
+            stash_upgrade_base_cost: 500,
+            max_stash_slots: 128,
             starting_banked_cash: 250,
             repair_cost_per_point: 2,
             market_fee_pct: 0.05,
             allow_trade: true,
             allow_market: true,
             entry_key_item_id: None,
+            bio_filter_duration_secs: 120,
+            bio_fog_dps: 2.5,
+            supply_crates_enabled: true,
+            max_supply_crates: 3,
+            supply_crate_spawn_interval_secs: 45,
+            supply_crate_cash_min: 40,
+            supply_crate_cash_max: 140,
+            max_weapon_mods: 3,
         }
     }
 }

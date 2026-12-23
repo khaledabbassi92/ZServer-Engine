@@ -1,4 +1,5 @@
 import type {
+  AdminEconomyResponse,
   AdminOverviewResponse,
   AuthResponse,
   CatalogResponse,
@@ -107,6 +108,10 @@ export function fetchCatalog(): Promise<CatalogResponse> {
 
 export function fetchAdminOverview(): Promise<AdminOverviewResponse> {
   return apiRequest<AdminOverviewResponse>('/api/v1/admin/overview');
+}
+
+export function fetchAdminEconomy(): Promise<AdminEconomyResponse> {
+  return apiRequest<AdminEconomyResponse>('/api/v1/admin/economy');
 }
 
 export function dispatchServerCommand(command: string): Promise<CommandOutput> {

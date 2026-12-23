@@ -8,7 +8,7 @@ use chrono::Utc;
 use std::sync::Arc;
 use zs_core::{CoreError, CoreResult, DifficultyPreset, ItemCategory, ZoneKind};
 use zs_persistence::{PunishmentType, RankScopeFilter};
-use zs_progression::{ItemLocation, PlayerItem, XpSource};
+use zs_progression::{stash_upgrade_cost, CurrencySource, ItemLocation, PlayerItem, XpSource};
 use zs_zombie::WavePhase;
 
 pub fn register_builtin_commands(engine: &mut CommandEngine) {
@@ -40,6 +40,9 @@ pub fn register_builtin_commands(engine: &mut CommandEngine) {
     engine.register(Arc::new(ShopCmd::new()));
     engine.register(Arc::new(TradeCmd::new()));
     engine.register(Arc::new(MarketCmd::new()));
+    engine.register(Arc::new(ModCmd::new()));
+    engine.register(Arc::new(CrateCmd::new()));
+    engine.register(Arc::new(EconomyCmd::new()));
 }
 
 async fn resolve_target_account(
@@ -2182,8 +2185,8 @@ impl StashCmd {
                 aliases: vec!["bag".into(), "inv".into()],
                 category: CommandCategory::Progression,
                 permission: None,
-                usage: "/stash [bag|stash|equipped]".into(),
-                description: "List owned items, gear durability, and attached mods.".into(),
+                usage: "/stash [bag|stash|equipped|upgrade]".into(),
+                description: "List owned items, gear durability, attached mods, or expand stash slots.".into(),
                 cooldown_secs: 1,
                 requires_confirm: false,
             },
@@ -2201,8 +2204,48 @@ impl CommandHandler for StashCmd {
         parsed: &ParsedCommand,
         ctx: &CommandContext,
     ) -> CoreResult<CommandOutput> {
-        let (actor_id, _) = require_player_and_sector(caller, ctx).await?;
-        let filter = match parsed.args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
+        let (actor_id, sector) = require_player_and_sector(caller, ctx).await?;
+        let first_arg = parsed.args.first().map(|s| s.to_ascii_lowercase());
+        if first_arg.as_deref() == Some("upgrade") {
+            let wallet = ctx
+                .store
+                .get_wallet(
+                    actor_id,
+                    sector.base_stash_slots,
+                    sector.starting_banked_cash,
+                )
+                .await?;
+            if wallet.stash_slots >= sector.max_stash_slots {
+                return Err(CoreError::Validation(format!(
+                    "stash already at maximum capacity ({} slots)",
+                    sector.max_stash_slots
+                )));
+            }
+            let cost = stash_upgrade_cost(
+                wallet.stash_slots,
+                sector.base_stash_slots,
+                sector.stash_upgrade_step,
+                sector.stash_upgrade_base_cost,
+            );
+            let add_slots = sector
+                .stash_upgrade_step
+                .min(sector.max_stash_slots - wallet.stash_slots);
+            let updated = ctx
+                .store
+                .upgrade_stash_slots(
+                    actor_id,
+                    ctx.server.server_id(),
+                    add_slots,
+                    cost,
+                    sector.max_stash_slots,
+                )
+                .await?;
+            return Ok(CommandOutput::ok(vec![format!(
+                "Upgraded stash by +{add_slots} slots ({} / {}) for ${cost} banked cash. Banked remaining: ${}.",
+                updated.stash_slots, sector.max_stash_slots, updated.banked_cash
+            )]));
+        }
+        let filter = match first_arg.as_deref() {
             Some("bag") => Some(ItemLocation::Bag),
             Some("stash") => Some(ItemLocation::Stash),
             Some("equipped") | Some("eq") => Some(ItemLocation::Equipped),
@@ -2340,7 +2383,7 @@ impl CommandHandler for UseItemCmd {
         parsed: &ParsedCommand,
         ctx: &CommandContext,
     ) -> CoreResult<CommandOutput> {
-        let (actor_id, _) = require_player_and_sector(caller, ctx).await?;
+        let (actor_id, sector) = require_player_and_sector(caller, ctx).await?;
         let raw_id = parsed
             .args
             .first()
@@ -2375,6 +2418,14 @@ impl CommandHandler for UseItemCmd {
             return Ok(CommandOutput::ok(vec![
                 "ALPHA_BEACON activated! Boss wave deployed.".into(),
             ]));
+        }
+        if def.id == "BIO_FILTER" {
+            let secs = sector.bio_filter_duration_secs;
+            let _ = ctx.server.apply_bio_filter(actor_id, secs).await;
+            return Ok(CommandOutput::ok(vec![format!(
+                "Equipped {} — BIO_FOG immunity active for {secs}s.",
+                def.display_name
+            )]));
         }
         if def.modifiers.heal_amount > 0.0 {
             let new_hp = ctx
@@ -2562,9 +2613,9 @@ impl TradeCmd {
                 aliases: vec![],
                 category: CommandCategory::Progression,
                 permission: None,
-                usage: "/trade <offer <user> <offer_cash> [req_cash]|list|accept <id>|decline <id>>"
+                usage: "/trade <offer <user> <offer_cash> [req_cash] [offer_item|none] [req_item|none]|list|accept <id>|decline <id>>"
                     .into(),
-                description: "Direct player-to-player cash trade offers.".into(),
+                description: "Direct player-to-player cash and item trade offers.".into(),
                 cooldown_secs: 1,
                 requires_confirm: false,
             },
@@ -2594,7 +2645,10 @@ impl CommandHandler for TradeCmd {
         match sub.as_str() {
             "offer" => {
                 let target_name = parsed.args.get(1).ok_or_else(|| {
-                    CoreError::Validation("usage: /trade offer <user> <offer_cash> [req_cash]".into())
+                    CoreError::Validation(
+                        "usage: /trade offer <user> <offer_cash> [req_cash] [offer_item|none] [req_item|none]"
+                            .into(),
+                    )
                 })?;
                 let offered: i64 = parsed
                     .args
@@ -2610,12 +2664,48 @@ impl CommandHandler for TradeCmd {
                 if target.id == actor_id {
                     return Err(CoreError::Validation("cannot trade with yourself".into()));
                 }
+                let offered_item = match parsed.args.get(4).map(|s| s.as_str()) {
+                    Some(tok) if !tok.eq_ignore_ascii_case("none") && tok != "-" => {
+                        let mine = ctx.store.list_items(actor_id, None).await?;
+                        let found = find_item_by_token(&mine, tok).ok_or_else(|| {
+                            CoreError::NotFound(format!("your item `{tok}` not found"))
+                        })?;
+                        Some(found.instance_id)
+                    }
+                    _ => None,
+                };
+                let requested_item = match parsed.args.get(5).map(|s| s.as_str()) {
+                    Some(tok) if !tok.eq_ignore_ascii_case("none") && tok != "-" => {
+                        let theirs = ctx.store.list_items(target.id, None).await?;
+                        let found = find_item_by_token(&theirs, tok).ok_or_else(|| {
+                            CoreError::NotFound(format!(
+                                "{}'s item `{tok}` not found",
+                                target.username
+                            ))
+                        })?;
+                        Some(found.instance_id)
+                    }
+                    _ => None,
+                };
                 let offer = ctx
                     .store
-                    .create_trade_offer(actor_id, target.id, offered, requested, None, None)
+                    .create_trade_offer(
+                        actor_id,
+                        target.id,
+                        offered,
+                        requested,
+                        offered_item,
+                        requested_item,
+                    )
                     .await?;
+                let offer_item_txt = offered_item
+                    .map(|id| format!(" + item [{}]", short_uuid(id)))
+                    .unwrap_or_default();
+                let req_item_txt = requested_item
+                    .map(|id| format!(" + item [{}]", short_uuid(id)))
+                    .unwrap_or_default();
                 Ok(CommandOutput::ok(vec![format!(
-                    "Sent trade [{}] to {}: offering ${offered}, requesting ${requested}.",
+                    "Sent trade [{}] to {}: offering ${offered}{offer_item_txt}, requesting ${requested}{req_item_txt}.",
                     short_uuid(offer.trade_id),
                     target.username
                 )]))
@@ -2628,8 +2718,16 @@ impl CommandHandler for TradeCmd {
                 let mut lines = vec!["Trade Offers:".into()];
                 for o in offers {
                     let dir = if o.from_account_id == actor_id { "OUT" } else { "IN " };
+                    let oi = o
+                        .offered_item_instance_id
+                        .map(|id| format!("+item:{}", short_uuid(id)))
+                        .unwrap_or_default();
+                    let ri = o
+                        .requested_item_instance_id
+                        .map(|id| format!("+item:{}", short_uuid(id)))
+                        .unwrap_or_default();
                     lines.push(format!(
-                        "  [{}] {dir} | offer=${} req=${} | status={}",
+                        "  [{}] {dir} | offer=${}{oi} req=${}{ri} | status={}",
                         short_uuid(o.trade_id),
                         o.offered_cash,
                         o.requested_cash,
@@ -2661,7 +2759,7 @@ impl CommandHandler for TradeCmd {
                 )]))
             }
             _ => Err(CoreError::Validation(
-                "usage: /trade <offer <user> <offer_cash> [req_cash]|list|accept <id>|decline <id>>".into(),
+                "usage: /trade <offer <user> <offer_cash> [req_cash] [offer_item|none] [req_item|none]|list|accept <id>|decline <id>>".into(),
             )),
         }
     }
@@ -2804,6 +2902,336 @@ impl CommandHandler for MarketCmd {
     }
 }
 
+// --- /mod ---
+struct ModCmd {
+    spec: CommandSpec,
+}
+impl ModCmd {
+    fn new() -> Self {
+        Self {
+            spec: CommandSpec {
+                name: "mod".into(),
+                aliases: vec!["wmod".into(), "attach".into()],
+                category: CommandCategory::Progression,
+                permission: None,
+                usage: "/mod <list <weapon_ref>|attach <weapon_ref> <mod_ref>|detach <weapon_ref> <mod_id>>".into(),
+                description: "Inspect, attach, or detach weapon mods.".into(),
+                cooldown_secs: 1,
+                requires_confirm: false,
+            },
+        }
+    }
+}
+#[async_trait]
+impl CommandHandler for ModCmd {
+    fn spec(&self) -> &CommandSpec {
+        &self.spec
+    }
+    async fn execute(
+        &self,
+        caller: &CommandCaller,
+        parsed: &ParsedCommand,
+        ctx: &CommandContext,
+    ) -> CoreResult<CommandOutput> {
+        let (actor_id, sector) = require_player_and_sector(caller, ctx).await?;
+        let sub = parsed
+            .args
+            .first()
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let catalog = ctx.server.content_items().await;
+        let items = ctx.store.list_items(actor_id, None).await?;
+        match sub.as_str() {
+            "list" => {
+                let weap_tok = parsed.args.get(1).ok_or_else(|| {
+                    CoreError::Validation("usage: /mod list <weapon_ref>".into())
+                })?;
+                let weapon = find_item_by_token(&items, weap_tok)
+                    .ok_or_else(|| CoreError::NotFound(format!("weapon `{weap_tok}` not found")))?;
+                let mods_txt = if weapon.mods.is_empty() {
+                    "none".to_string()
+                } else {
+                    weapon.mods.join(", ")
+                };
+                Ok(CommandOutput::ok(vec![format!(
+                    "{} [{}] mods ({}/{}): {}",
+                    weapon.item_id,
+                    short_uuid(weapon.instance_id),
+                    weapon.mods.len(),
+                    sector.max_weapon_mods,
+                    mods_txt
+                )]))
+            }
+            "attach" => {
+                let weap_tok = parsed.args.get(1).ok_or_else(|| {
+                    CoreError::Validation("usage: /mod attach <weapon_ref> <mod_ref>".into())
+                })?;
+                let mod_tok = parsed.args.get(2).ok_or_else(|| {
+                    CoreError::Validation("usage: /mod attach <weapon_ref> <mod_ref>".into())
+                })?;
+                let weapon = find_item_by_token(&items, weap_tok)
+                    .ok_or_else(|| CoreError::NotFound(format!("weapon `{weap_tok}` not found")))?;
+                let w_def = catalog.get(&weapon.item_id).ok_or_else(|| {
+                    CoreError::NotFound(format!("item definition `{}` missing", weapon.item_id))
+                })?;
+                if w_def.category != ItemCategory::Weapon {
+                    return Err(CoreError::Validation(format!(
+                        "`{}` is not a weapon",
+                        weapon.item_id
+                    )));
+                }
+                let mod_item = find_item_by_token(&items, mod_tok)
+                    .ok_or_else(|| CoreError::NotFound(format!("mod `{mod_tok}` not found")))?;
+                let m_def = catalog.get(&mod_item.item_id).ok_or_else(|| {
+                    CoreError::NotFound(format!("item definition `{}` missing", mod_item.item_id))
+                })?;
+                if m_def.category != ItemCategory::WeaponMod {
+                    return Err(CoreError::Validation(format!(
+                        "`{}` is not a weapon mod",
+                        mod_item.item_id
+                    )));
+                }
+                let updated = ctx
+                    .store
+                    .attach_weapon_mod(
+                        actor_id,
+                        weapon.instance_id,
+                        mod_item.instance_id,
+                        sector.max_weapon_mods,
+                    )
+                    .await?;
+                ctx.server.refresh_player_loadout(actor_id).await;
+                Ok(CommandOutput::ok(vec![format!(
+                    "Attached {} to {} [{}] ({}/{} mods).",
+                    m_def.display_name,
+                    w_def.display_name,
+                    short_uuid(updated.instance_id),
+                    updated.mods.len(),
+                    sector.max_weapon_mods
+                )]))
+            }
+            "detach" => {
+                let weap_tok = parsed.args.get(1).ok_or_else(|| {
+                    CoreError::Validation("usage: /mod detach <weapon_ref> <mod_id>".into())
+                })?;
+                let mod_id = parsed
+                    .args
+                    .get(2)
+                    .ok_or_else(|| {
+                        CoreError::Validation("usage: /mod detach <weapon_ref> <mod_id>".into())
+                    })?
+                    .to_ascii_uppercase();
+                let weapon = find_item_by_token(&items, weap_tok)
+                    .ok_or_else(|| CoreError::NotFound(format!("weapon `{weap_tok}` not found")))?;
+                let m_def = catalog.get(&mod_id);
+                let max_dur = m_def.map(|d| d.max_durability).unwrap_or(0);
+                let max_stack = m_def.map(|d| d.max_stack).unwrap_or(1);
+                let dest = if sector.zone_kind == ZoneKind::SafeZone {
+                    ItemLocation::Stash
+                } else {
+                    ItemLocation::Bag
+                };
+                let updated = ctx
+                    .store
+                    .detach_weapon_mod(
+                        actor_id,
+                        weapon.instance_id,
+                        &mod_id,
+                        dest,
+                        max_dur,
+                        max_stack,
+                    )
+                    .await?;
+                ctx.server.refresh_player_loadout(actor_id).await;
+                Ok(CommandOutput::ok(vec![format!(
+                    "Detached `{mod_id}` from {} [{}] into {} ({}/{} mods remaining).",
+                    updated.item_id,
+                    short_uuid(updated.instance_id),
+                    dest.as_str(),
+                    updated.mods.len(),
+                    sector.max_weapon_mods
+                )]))
+            }
+            _ => Err(CoreError::Validation(
+                "usage: /mod <list <weapon_ref>|attach <weapon_ref> <mod_ref>|detach <weapon_ref> <mod_id>>".into(),
+            )),
+        }
+    }
+}
+
+// --- /crate ---
+struct CrateCmd {
+    spec: CommandSpec,
+}
+impl CrateCmd {
+    fn new() -> Self {
+        Self {
+            spec: CommandSpec {
+                name: "crate".into(),
+                aliases: vec!["crates".into(), "supply".into()],
+                category: CommandCategory::Gameplay,
+                permission: None,
+                usage: "/crate [list|claim <crate_id>]".into(),
+                description: "List or claim active supply crates in a quarantine sector.".into(),
+                cooldown_secs: 1,
+                requires_confirm: false,
+            },
+        }
+    }
+}
+#[async_trait]
+impl CommandHandler for CrateCmd {
+    fn spec(&self) -> &CommandSpec {
+        &self.spec
+    }
+    async fn execute(
+        &self,
+        caller: &CommandCaller,
+        parsed: &ParsedCommand,
+        ctx: &CommandContext,
+    ) -> CoreResult<CommandOutput> {
+        let (actor_id, _) = require_player_and_sector(caller, ctx).await?;
+        let sub = parsed
+            .args
+            .first()
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_else(|| "list".into());
+        match sub.as_str() {
+            "list" => {
+                let mut crates = ctx.server.list_supply_crates().await;
+                crates.sort_by_key(|c| c.crate_id);
+                if crates.is_empty() {
+                    return Ok(CommandOutput::ok(vec!["No active supply crates in this sector.".into()]));
+                }
+                let mut lines = vec![format!("Supply Crates ({}):", crates.len())];
+                for c in crates {
+                    lines.push(format!(
+                        "  #{} Tier {} at ({:.1}, {:.1})",
+                        c.crate_id, c.tier, c.position.x, c.position.z
+                    ));
+                }
+                Ok(CommandOutput::ok(lines))
+            }
+            "claim" => {
+                let crate_id: u64 = parsed
+                    .args
+                    .get(1)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| CoreError::Validation("usage: /crate claim <crate_id>".into()))?;
+                let msg = ctx
+                    .server
+                    .claim_supply_crate(actor_id, crate_id, 12.0)
+                    .await?;
+                Ok(CommandOutput::ok(vec![msg]))
+            }
+            _ => Err(CoreError::Validation(
+                "usage: /crate [list|claim <crate_id>]".into(),
+            )),
+        }
+    }
+}
+
+// --- /economy ---
+struct EconomyCmd {
+    spec: CommandSpec,
+}
+impl EconomyCmd {
+    fn new() -> Self {
+        Self {
+            spec: CommandSpec {
+                name: "economy".into(),
+                aliases: vec!["econ".into()],
+                category: CommandCategory::Server,
+                permission: Some("admin.economy.manage".into()),
+                usage: "/economy <overview|give <username> <amount> [banked|carried]>".into(),
+                description: "Inspect persistent economy totals or grant/deduct player cash.".into(),
+                cooldown_secs: 1,
+                requires_confirm: false,
+            },
+        }
+    }
+}
+#[async_trait]
+impl CommandHandler for EconomyCmd {
+    fn spec(&self) -> &CommandSpec {
+        &self.spec
+    }
+    async fn execute(
+        &self,
+        _caller: &CommandCaller,
+        parsed: &ParsedCommand,
+        ctx: &CommandContext,
+    ) -> CoreResult<CommandOutput> {
+        let sub = parsed
+            .args
+            .first()
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_else(|| "overview".into());
+        match sub.as_str() {
+            "overview" => {
+                let ov = ctx.store.economy_overview().await?;
+                Ok(CommandOutput::ok(vec![
+                    "Economy Overview:".into(),
+                    format!("  Wallets: {}", ov.wallets_count),
+                    format!("  Total Banked Cash: ${}", ov.total_banked_cash),
+                    format!("  Total Carried Cash: ${}", ov.total_carried_cash),
+                    format!("  Total Items: {}", ov.total_items),
+                    format!("  Open Market Listings: {}", ov.open_market_listings),
+                    format!("  Pending Trades: {}", ov.pending_trades),
+                ]))
+            }
+            "give" => {
+                let username = parsed.args.get(1).ok_or_else(|| {
+                    CoreError::Validation(
+                        "usage: /economy give <username> <amount> [banked|carried]".into(),
+                    )
+                })?;
+                let amount: i64 = parsed
+                    .args
+                    .get(2)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| CoreError::Validation("invalid cash amount".into()))?;
+                if amount == 0 {
+                    return Err(CoreError::Validation("amount must be non-zero".into()));
+                }
+                let bucket = parsed
+                    .args
+                    .get(3)
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_else(|| "banked".into());
+                let (d_banked, d_carried) = match bucket.as_str() {
+                    "banked" | "bank" => (amount, 0),
+                    "carried" | "carry" => (0, amount),
+                    _ => {
+                        return Err(CoreError::Validation(
+                            "bucket must be `banked` or `carried`".into(),
+                        ))
+                    }
+                };
+                let target = resolve_target_account(ctx, username).await?;
+                let updated = ctx
+                    .store
+                    .adjust_currency(
+                        uuid::Uuid::now_v7(),
+                        target.id,
+                        ctx.server.server_id(),
+                        CurrencySource::AdminGrant,
+                        d_banked,
+                        d_carried,
+                    )
+                    .await?;
+                Ok(CommandOutput::ok(vec![format!(
+                    "Adjusted {} ({bucket}) by {amount:+}. Now banked=${}, carried=${}.",
+                    target.username, updated.banked_cash, updated.carried_cash
+                )]))
+            }
+            _ => Err(CoreError::Validation(
+                "usage: /economy <overview|give <username> <amount> [banked|carried]>".into(),
+            )),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2859,6 +3287,10 @@ mod tests {
                 pending_spawns: 0,
                 players: vec![],
                 zombies: vec![],
+                safe_zone: false,
+                sector_tier: 1,
+                loot_multiplier: 1.0,
+                supply_crates: vec![],
             }
         }
         async fn reload_content(&self) -> CoreResult<String> {

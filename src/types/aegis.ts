@@ -74,12 +74,85 @@ export interface WeaponDefinition {
   unlock_level: number;
 }
 
+export interface ItemDefinition {
+  id: string;
+  display_name: string;
+  category: string;
+  min_sector_tier: number;
+  base_price: number;
+  max_stack: number;
+  max_durability: number;
+  description?: string;
+}
+
+export interface SectorDefinition {
+  id: string;
+  display_name: string;
+  zone_kind: 'safe_zone' | 'quarantine_sector';
+  tier: number;
+  loot_multiplier: number;
+  loot_drop_chance: number;
+  entry_key_item_id: string | null;
+}
+
+export interface SectorConfigSummary {
+  enabled: boolean;
+  sector_preset_id: string | null;
+  zone_kind: 'safe_zone' | 'quarantine_sector';
+  safe_zone: boolean;
+  sector_tier: number;
+  loot_multiplier: number;
+  loot_drop_chance: number;
+  death_penalty_mode: string;
+  entry_key_item_id: string | null;
+  supply_crates_enabled: boolean;
+  allow_trade: boolean;
+  allow_market: boolean;
+  max_weapon_mods: number;
+  bio_fog_dps: number;
+  bio_filter_duration_secs: number;
+}
+
+export interface SupplyCrateState {
+  crate_id: number;
+  position: Vec3;
+  tier: number;
+}
+
+export interface EconomyOverview {
+  wallets_count: number;
+  total_banked_cash: number;
+  total_carried_cash: number;
+  total_items: number;
+  open_market_listings: number;
+  pending_trades: number;
+}
+
+export interface MarketListing {
+  listing_id: string;
+  seller_account_id: string;
+  item_instance_id: string;
+  item_id: string;
+  quantity: number;
+  price_cash: number;
+  status: string;
+  created_at: string;
+}
+
+export interface AdminEconomyResponse {
+  overview: EconomyOverview;
+  open_listings: MarketListing[];
+  sector: SectorConfigSummary;
+}
+
 export interface CatalogResponse {
   ranks: RankDefinition[];
   synergies: RankSynergyDefinition[];
   zombies: ZombieArchetypeDef[];
   mutations: MutationDefinition[];
   weapons: WeaponDefinition[];
+  items?: ItemDefinition[];
+  sectors?: SectorDefinition[];
 }
 
 export interface PlayerEntityState {
@@ -133,6 +206,10 @@ export interface WorldSnapshot {
   pending_spawns: number;
   players: PlayerEntityState[];
   zombies: ZombieEntityState[];
+  safe_zone?: boolean;
+  sector_tier?: number;
+  loot_multiplier?: number;
+  supply_crates?: SupplyCrateState[];
 }
 
 export interface WorldStateResponse {
@@ -144,6 +221,7 @@ export interface WorldStateResponse {
   tick_rate_hz: number;
   max_players: number;
   global_xp_multiplier: number;
+  sector?: SectorConfigSummary;
   snapshot: WorldSnapshot;
   hive_telemetry: {
     camping_index: number;

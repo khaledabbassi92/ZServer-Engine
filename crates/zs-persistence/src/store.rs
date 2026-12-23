@@ -7,8 +7,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 use zs_core::{AccountId, CoreResult, SessionId};
 use zs_progression::{
-    CurrencySource, ExtractOutcome, ItemLocation, MarketListing, PlayerInventoryFoundation,
-    PlayerItem, PlayerStats, PlayerWallet, TradeOffer, XpSource,
+    CurrencySource, EconomyOverview, ExtractOutcome, ItemLocation, MarketListing,
+    PlayerInventoryFoundation, PlayerItem, PlayerStats, PlayerWallet, TradeOffer, XpSource,
 };
 use zs_ranks::{PlayerRankAssignment, RankAuditEntry};
 
@@ -310,4 +310,29 @@ pub trait PlatformStore: Send + Sync {
         trade_id: Uuid,
         accept: bool,
     ) -> CoreResult<TradeOffer>;
+    async fn attach_weapon_mod(
+        &self,
+        account_id: AccountId,
+        weapon_instance_id: Uuid,
+        mod_instance_id: Uuid,
+        max_mods: usize,
+    ) -> CoreResult<PlayerItem>;
+    async fn detach_weapon_mod(
+        &self,
+        account_id: AccountId,
+        weapon_instance_id: Uuid,
+        mod_item_id: &str,
+        dest: ItemLocation,
+        max_durability: i32,
+        max_stack: u32,
+    ) -> CoreResult<PlayerItem>;
+    async fn upgrade_stash_slots(
+        &self,
+        account_id: AccountId,
+        server_id: &str,
+        add_slots: u32,
+        cost: i64,
+        max_slots: u32,
+    ) -> CoreResult<PlayerWallet>;
+    async fn economy_overview(&self) -> CoreResult<EconomyOverview>;
 }
