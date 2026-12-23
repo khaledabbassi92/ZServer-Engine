@@ -213,18 +213,106 @@ function startRustServer() {
   });
 }
 
-async function verifyStaffAuthorization(req: Request): Promise<{ ok: boolean; status: number; body: unknown; username?: string }> {
-  const auth = req.header('authorization');
-  if (!auth || !auth.toLowerCase().startsWith('bearer ')) {
-    return { ok: false, status: 401, body: { error: 'missing Authorization Bearer token' } };
+const SESSION_COOKIE_NAME = 'aegis_session';
+const SESSION_COOKIE_MAX_AGE_SECS = 60 * 60 * 24 * 7; // 7 days; Rust still enforces token expiration.
+
+function parseCookies(cookieHeader?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const key = part.slice(0, eq).trim();
+    const rawVal = part.slice(eq + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(rawVal);
+    } catch {
+      out[key] = rawVal;
+    }
+  }
+  return out;
+}
+
+function getSessionCookieToken(req: Request): string | null {
+  const cookies = parseCookies(req.header('cookie'));
+  const val = cookies[SESSION_COOKIE_NAME];
+  if (!val || /[\r\n\t\s;]/.test(val)) return null;
+  return val;
+}
+
+function setSessionCookie(res: Response, token: string) {
+  const safeVal = encodeURIComponent(token);
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${safeVal}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${SESSION_COOKIE_MAX_AGE_SECS}`,
+  );
+}
+
+function clearSessionCookie(res: Response) {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`,
+  );
+}
+
+function isMutatingMethod(method: string): boolean {
+  return method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+}
+
+function isValidCsrfForCookie(req: Request): boolean {
+  const origin = req.header('origin');
+  const forwardedHost = req.header('x-forwarded-host')?.split(',')[0]?.trim();
+  const host = forwardedHost || req.header('host') || '';
+  if (origin) {
+    try {
+      const originHost = new URL(origin).host;
+      return Boolean(originHost && host && originHost.toLowerCase() === host.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+  return req.header('x-requested-with') === 'AegisOps';
+}
+
+function resolveRequestAuth(req: Request): {
+  authHeader: string | null;
+  viaCookie: boolean;
+  csrfOk: boolean;
+} {
+  const headerAuth = req.header('authorization');
+  if (headerAuth && headerAuth.toLowerCase().startsWith('bearer ')) {
+    return { authHeader: headerAuth, viaCookie: false, csrfOk: true };
+  }
+  const cookieToken = getSessionCookieToken(req);
+  if (!cookieToken) {
+    return { authHeader: null, viaCookie: false, csrfOk: true };
+  }
+  const csrfOk = !isMutatingMethod(req.method) || isValidCsrfForCookie(req);
+  return { authHeader: `Bearer ${cookieToken}`, viaCookie: true, csrfOk };
+}
+
+async function verifyStaffAuthorization(
+  req: Request,
+  res?: Response,
+): Promise<{ ok: boolean; status: number; body: unknown; username?: string; authHeader?: string }> {
+  const { authHeader, viaCookie, csrfOk } = resolveRequestAuth(req);
+  if (!authHeader) {
+    return { ok: false, status: 401, body: { error: 'missing authentication session' } };
+  }
+  if (viaCookie && !csrfOk) {
+    return { ok: false, status: 403, body: { error: 'CSRF check failed for cookie-authenticated request' } };
   }
   try {
     const resp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/admin/verify-staff`, {
       method: 'POST',
-      headers: { Authorization: auth },
+      headers: { Authorization: authHeader },
     });
     const data = (await resp.json().catch(() => ({}))) as { username?: string };
-    return { ok: resp.ok, status: resp.status, body: data, username: data.username };
+    if (viaCookie && resp.status === 401 && res) {
+      clearSessionCookie(res);
+    }
+    return { ok: resp.ok, status: resp.status, body: data, username: data.username, authHeader };
   } catch {
     return { ok: false, status: 503, body: { error: 'Rust server is unavailable' } };
   }
@@ -233,9 +321,13 @@ async function verifyStaffAuthorization(req: Request): Promise<{ ok: boolean; st
 async function proxyToRust(req: Request, res: Response, targetPath: string) {
   const url = `${RUST_HTTP_ORIGIN}${targetPath}`;
   const headers: Record<string, string> = {};
-  const auth = req.header('authorization');
+  const { authHeader, viaCookie, csrfOk } = resolveRequestAuth(req);
+  if (viaCookie && !csrfOk) {
+    res.status(403).json({ error: 'CSRF check failed for cookie-authenticated request' });
+    return;
+  }
   const contentType = req.header('content-type');
-  if (auth) headers['authorization'] = auth;
+  if (authHeader) headers['authorization'] = authHeader;
   if (contentType) headers['content-type'] = contentType;
 
   try {
@@ -245,6 +337,9 @@ async function proxyToRust(req: Request, res: Response, targetPath: string) {
       headers,
       body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
     });
+    if (viaCookie && upstream.status === 401) {
+      clearSessionCookie(res);
+    }
     const text = await upstream.text();
     const ct = upstream.headers.get('content-type') || 'application/json';
     res.status(upstream.status).setHeader('content-type', ct).send(text);
@@ -279,11 +374,13 @@ async function bootstrap() {
     }
     const started = Date.now();
     const hasBearer = Boolean(req.header('authorization')?.toLowerCase().startsWith('bearer '));
+    const hasCookie = Boolean(getSessionCookieToken(req));
+    const authLabel = hasBearer ? 'bearer' : hasCookie ? 'cookie' : 'none';
     const clientIp = (req.ip || req.socket.remoteAddress || 'unknown').replace(/[\r\n\t]/g, '').slice(0, 64);
 
     res.on('finish', () => {
       const durationMs = Date.now() - started;
-      const entry = `[${new Date().toISOString()}] [http] ${req.method} ${reqPath} -> ${res.statusCode} (${durationMs}ms) ip=${clientIp} auth=${hasBearer ? 'bearer' : 'none'}`;
+      const entry = `[${new Date().toISOString()}] [http] ${req.method} ${reqPath} -> ${res.statusCode} (${durationMs}ms) ip=${clientIp} auth=${authLabel}`;
       pushHttpLog(entry);
     });
     next();
@@ -320,9 +417,121 @@ async function bootstrap() {
     });
   });
 
+  // Restore active staff session from HttpOnly cookie (or explicit Bearer token)
+  app.get('/api/platform/session', async (req: Request, res: Response) => {
+    const authCheck = await verifyStaffAuthorization(req, res);
+    if (!authCheck.ok || !authCheck.authHeader) {
+      res.status(authCheck.status).json(authCheck.body);
+      return;
+    }
+    try {
+      const meResp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/auth/me`, {
+        headers: { Authorization: authCheck.authHeader },
+      });
+      if (meResp.status === 401) {
+        clearSessionCookie(res);
+      }
+      if (!meResp.ok) {
+        const errBody = await meResp.json().catch(() => ({ error: 'Failed to load operator profile' }));
+        res.status(meResp.status).json(errBody);
+        return;
+      }
+      const me = (await meResp.json()) as {
+        card: unknown;
+        is_staff: boolean;
+        staff_priority: number | null;
+      };
+      if (!me.is_staff) {
+        clearSessionCookie(res);
+        res.status(403).json({ error: 'Not a staff account.' });
+        return;
+      }
+      const staffData = authCheck.body as { staff_priority?: number };
+      res.json({
+        authenticated: true,
+        card: me.card,
+        is_staff: true,
+        staff_priority: me.staff_priority ?? staffData.staff_priority ?? 0,
+      });
+    } catch {
+      res.status(503).json({ error: 'Rust server is unavailable' });
+    }
+  });
+
+  // Authenticate staff operator and store Rust Bearer token strictly in an HttpOnly cookie
+  app.post('/api/platform/session/login', async (req: Request, res: Response) => {
+    const { username, password } = (req.body ?? {}) as { username?: unknown; password?: unknown };
+    const cleanUser = typeof username === 'string' ? username.trim() : '';
+    const cleanPass = typeof password === 'string' ? password : '';
+    if (!cleanUser || !cleanPass) {
+      res.status(400).json({ error: 'Enter both username and password.' });
+      return;
+    }
+
+    try {
+      const loginResp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: cleanUser, password: cleanPass }),
+      });
+      const loginData = (await loginResp.json().catch(() => ({}))) as {
+        token?: string;
+        card?: unknown;
+        error?: string;
+      };
+      if (!loginResp.ok || !loginData.token) {
+        res.status(loginResp.status || 401).json({
+          error: loginData.error || 'Invalid username or password.',
+        });
+        return;
+      }
+
+      const staffResp = await fetch(`${RUST_HTTP_ORIGIN}/api/v1/admin/verify-staff`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${loginData.token}` },
+      });
+      const staffData = (await staffResp.json().catch(() => ({}))) as {
+        authorized?: boolean;
+        staff_priority?: number;
+        error?: string;
+      };
+      if (!staffResp.ok || !staffData.authorized) {
+        clearSessionCookie(res);
+        res.status(403).json({
+          error:
+            staffData.error && !staffData.error.toLowerCase().includes('staff')
+              ? staffData.error
+              : 'Not a staff account.',
+        });
+        return;
+      }
+
+      setSessionCookie(res, loginData.token);
+      res.json({
+        authenticated: true,
+        card: loginData.card,
+        is_staff: true,
+        staff_priority: staffData.staff_priority ?? 0,
+      });
+    } catch {
+      res.status(503).json({ error: 'Rust server is unavailable' });
+    }
+  });
+
+  // Clear HttpOnly staff session cookie
+  app.post('/api/platform/session/logout', (req: Request, res: Response) => {
+    const hasCookie = Boolean(getSessionCookieToken(req));
+    if (hasCookie && !isValidCsrfForCookie(req)) {
+      res.status(403).json({ error: 'CSRF check failed for logout request' });
+      return;
+    }
+    clearSessionCookie(res);
+    res.json({ ok: true });
+  });
+
   // Read persisted server-side logs (staff-only)
   app.get('/api/platform/logs', async (req: Request, res: Response) => {
-    const authCheck = await verifyStaffAuthorization(req);
+    const authCheck = await verifyStaffAuthorization(req, res);
     if (!authCheck.ok) {
       res.status(authCheck.status).json(authCheck.body);
       return;
@@ -359,7 +568,7 @@ async function bootstrap() {
 
   // Download persisted log file (staff-only, strict allowlist)
   app.get('/api/platform/logs/download', async (req: Request, res: Response) => {
-    const authCheck = await verifyStaffAuthorization(req);
+    const authCheck = await verifyStaffAuthorization(req, res);
     if (!authCheck.ok) {
       res.status(authCheck.status).json(authCheck.body);
       return;
@@ -381,7 +590,7 @@ async function bootstrap() {
 
   // Execute the real compiled `zs-server demo` verification suite (staff-only)
   app.post('/api/platform/demo', async (req: Request, res: Response) => {
-    const authCheck = await verifyStaffAuthorization(req);
+    const authCheck = await verifyStaffAuthorization(req, res);
     if (!authCheck.ok) {
       res.status(authCheck.status).json(authCheck.body);
       return;
@@ -414,7 +623,7 @@ async function bootstrap() {
 
   // Restart supervised Rust server process (staff-only)
   app.post('/api/platform/restart-rust', async (req: Request, res: Response) => {
-    const authCheck = await verifyStaffAuthorization(req);
+    const authCheck = await verifyStaffAuthorization(req, res);
     if (!authCheck.ok) {
       res.status(authCheck.status).json(authCheck.body);
       return;

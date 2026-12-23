@@ -293,6 +293,13 @@ export interface MeResponse {
   staff_priority: number | null;
 }
 
+export interface SessionResponse {
+  authenticated: boolean;
+  card: PlayerCard;
+  is_staff: boolean;
+  staff_priority: number;
+}
+
 export interface RankEvaluationResponse {
   username: string;
   server_id: string;

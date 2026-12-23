@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { loginOperator, verifyStaff } from '../api/client';
-import type { AuthResponse, PlatformStatusResponse } from '../types/aegis';
+import { loginSession } from '../api/client';
+import type { PlatformStatusResponse, SessionResponse } from '../types/aegis';
 import { Notice } from './ui/Notice';
 
 interface LoginViewProps {
   platformStatus: PlatformStatusResponse | null;
-  onAuthenticated: (auth: AuthResponse, staffPriority: number) => void;
+  onAuthenticated: (session: SessionResponse) => void;
 }
 
 export function LoginView({ platformStatus, onAuthenticated }: LoginViewProps) {
@@ -28,17 +28,11 @@ export function LoginView({ platformStatus, onAuthenticated }: LoginViewProps) {
 
     setBusy(true);
     try {
-      const auth = await loginOperator(cleanUser, password);
-      const staffCheck = await verifyStaff(auth.token).catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : 'Not a staff account';
-        throw new Error(msg.toLowerCase().includes('staff') ? 'Not a staff account.' : msg);
-      });
-
-      if (!staffCheck.authorized) {
+      const session = await loginSession(cleanUser, password);
+      if (!session.authenticated || !session.is_staff) {
         throw new Error('Not a staff account.');
       }
-
-      onAuthenticated(auth, staffCheck.staff_priority);
+      onAuthenticated(session);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
@@ -116,7 +110,7 @@ export function LoginView({ platformStatus, onAuthenticated }: LoginViewProps) {
             <span className="font-mono text-zinc-400">
               {platformStatus?.admin_config_path || 'config/admin.toml'}
             </span>
-            . Session tokens remain in memory only.
+            . Sessions persist across reloads in an HttpOnly cookie.
           </p>
         </form>
       </div>

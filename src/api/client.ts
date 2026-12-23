@@ -8,6 +8,7 @@ import type {
   PlatformLogsResponse,
   PlatformStatusResponse,
   RankEvaluationResponse,
+  SessionResponse,
   VerifyStaffResponse,
   WorldStateResponse,
 } from '../types/aegis';
@@ -20,7 +21,9 @@ async function apiRequest<T>(
     body?: unknown;
   } = {},
 ): Promise<T> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'AegisOps',
+  };
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
@@ -31,6 +34,7 @@ async function apiRequest<T>(
   const resp = await fetch(path, {
     method: options.method ?? 'GET',
     headers,
+    credentials: 'same-origin',
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
@@ -57,6 +61,24 @@ async function apiRequest<T>(
   return parsed as T;
 }
 
+export function restoreSession(): Promise<SessionResponse> {
+  return apiRequest<SessionResponse>('/api/platform/session');
+}
+
+export function loginSession(username: string, password: string): Promise<SessionResponse> {
+  return apiRequest<SessionResponse>('/api/platform/session/login', {
+    method: 'POST',
+    body: { username, password },
+  });
+}
+
+export function logoutSession(): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>('/api/platform/session/logout', {
+    method: 'POST',
+    body: {},
+  });
+}
+
 export function loginOperator(username: string, password: string): Promise<AuthResponse> {
   return apiRequest<AuthResponse>('/api/v1/auth/login', {
     method: 'POST',
@@ -64,15 +86,15 @@ export function loginOperator(username: string, password: string): Promise<AuthR
   });
 }
 
-export function verifyStaff(token: string): Promise<VerifyStaffResponse> {
+export function verifyStaff(token?: string | null): Promise<VerifyStaffResponse> {
   return apiRequest<VerifyStaffResponse>('/api/v1/admin/verify-staff', {
     method: 'POST',
     token,
   });
 }
 
-export function fetchCurrentOperator(token: string): Promise<MeResponse> {
-  return apiRequest<MeResponse>('/api/v1/auth/me', { token });
+export function fetchCurrentOperator(): Promise<MeResponse> {
+  return apiRequest<MeResponse>('/api/v1/auth/me');
 }
 
 export function fetchWorldState(): Promise<WorldStateResponse> {
@@ -83,25 +105,24 @@ export function fetchCatalog(): Promise<CatalogResponse> {
   return apiRequest<CatalogResponse>('/api/v1/catalog');
 }
 
-export function fetchAdminOverview(token: string): Promise<AdminOverviewResponse> {
-  return apiRequest<AdminOverviewResponse>('/api/v1/admin/overview', { token });
+export function fetchAdminOverview(): Promise<AdminOverviewResponse> {
+  return apiRequest<AdminOverviewResponse>('/api/v1/admin/overview');
 }
 
-export function dispatchServerCommand(token: string, command: string): Promise<CommandOutput> {
+export function dispatchServerCommand(command: string): Promise<CommandOutput> {
   return apiRequest<CommandOutput>('/api/v1/admin/command', {
     method: 'POST',
-    token,
     body: { command },
   });
 }
 
-export function evaluateRankPermission(
-  token: string,
-  payload: { username: string; permission_node: string; server_id?: string },
-): Promise<RankEvaluationResponse> {
+export function evaluateRankPermission(payload: {
+  username: string;
+  permission_node: string;
+  server_id?: string;
+}): Promise<RankEvaluationResponse> {
   return apiRequest<RankEvaluationResponse>('/api/v1/ranks/evaluate', {
     method: 'POST',
-    token,
     body: payload,
   });
 }
@@ -111,17 +132,17 @@ export function fetchPlatformStatus(): Promise<PlatformStatusResponse> {
 }
 
 export function fetchPlatformLogs(
-  token: string,
   source: 'all' | 'http' | 'rust' | 'supervisor',
   limit: number,
 ): Promise<PlatformLogsResponse> {
   const qs = new URLSearchParams({ source, limit: String(limit) });
-  return apiRequest<PlatformLogsResponse>(`/api/platform/logs?${qs.toString()}`, { token });
+  return apiRequest<PlatformLogsResponse>(`/api/platform/logs?${qs.toString()}`);
 }
 
-export async function downloadPlatformLog(token: string, source: 'http' | 'rust'): Promise<void> {
+export async function downloadPlatformLog(source: 'http' | 'rust'): Promise<void> {
   const resp = await fetch(`/api/platform/logs/download?source=${source}`, {
-    headers: { Authorization: `Bearer ${token}` },
+    credentials: 'same-origin',
+    headers: { 'X-Requested-With': 'AegisOps' },
   });
   if (!resp.ok) {
     throw new Error(`Log download failed with status ${resp.status}`);
@@ -137,18 +158,16 @@ export async function downloadPlatformLog(token: string, source: 'http' | 'rust'
   URL.revokeObjectURL(url);
 }
 
-export function runHeadlessDemo(token: string): Promise<DemoRunResponse> {
+export function runHeadlessDemo(): Promise<DemoRunResponse> {
   return apiRequest<DemoRunResponse>('/api/platform/demo', {
     method: 'POST',
-    token,
     body: {},
   });
 }
 
-export function restartRustProcess(token: string): Promise<{ ok: boolean; message: string }> {
+export function restartRustProcess(): Promise<{ ok: boolean; message: string }> {
   return apiRequest<{ ok: boolean; message: string }>('/api/platform/restart-rust', {
     method: 'POST',
-    token,
     body: {},
   });
 }

@@ -6,6 +6,8 @@ import {
   fetchCurrentOperator,
   fetchPlatformStatus,
   fetchWorldState,
+  logoutSession,
+  restoreSession,
 } from './api/client';
 import { LoginView } from './components/LoginView';
 import { ConsolePage } from './components/pages/ConsolePage';
@@ -18,12 +20,26 @@ import { Sidebar, type NavSection } from './components/ui/Sidebar';
 import { activePunishmentsOf } from './lib/adminUtils';
 import type {
   AdminOverviewResponse,
-  AuthResponse,
   MeResponse,
   PlatformStatusResponse,
   RankDefinition,
+  SessionResponse,
   WorldStateResponse,
 } from './types/aegis';
+
+const VALID_SECTIONS: NavSection[] = [
+  'overview',
+  'players',
+  'console',
+  'moderation',
+  'logs',
+  'settings',
+];
+
+function readInitialSection(): NavSection {
+  const hash = window.location.hash.replace(/^#/, '').toLowerCase() as NavSection;
+  return VALID_SECTIONS.includes(hash) ? hash : 'overview';
+}
 
 const SECTION_META: Record<NavSection, { title: string; description: string }> = {
   overview: {
@@ -53,10 +69,11 @@ const SECTION_META: Record<NavSection, { title: string; description: string }> =
 };
 
 export default function App() {
-  // Security rule: keep Bearer session token strictly in React memory.
-  const [token, setToken] = useState<string | null>(null);
+  // Authentication is backed by an HttpOnly session cookie verified server-side.
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authenticated, setAuthenticated] = useState(false);
   const [operator, setOperator] = useState<MeResponse | null>(null);
-  const [activeSection, setActiveSection] = useState<NavSection>('overview');
+  const [activeSection, setActiveSection] = useState<NavSection>(readInitialSection);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -77,11 +94,11 @@ export default function App() {
     if (w) setWorld(w);
   }, []);
 
-  const loadPrivateData = useCallback(async (activeToken: string) => {
+  const loadPrivateData = useCallback(async () => {
     try {
       const [me, admin] = await Promise.all([
-        fetchCurrentOperator(activeToken),
-        fetchAdminOverview(activeToken),
+        fetchCurrentOperator(),
+        fetchAdminOverview(),
       ]);
       setOperator(me);
       setOverview(admin);
@@ -95,7 +112,7 @@ export default function App() {
         msg.toLowerCase().includes('expired') ||
         msg.toLowerCase().includes('invalid token')
       ) {
-        setToken(null);
+        setAuthenticated(false);
         setOperator(null);
         setOverview(null);
       }
@@ -107,12 +124,38 @@ export default function App() {
     try {
       await Promise.all([
         loadPublicStatus(),
-        token ? loadPrivateData(token) : Promise.resolve(),
+        authenticated ? loadPrivateData() : Promise.resolve(),
       ]);
     } finally {
       setRefreshing(false);
     }
-  }, [loadPublicStatus, loadPrivateData, token]);
+  }, [loadPublicStatus, loadPrivateData, authenticated]);
+
+  // Restore session from HttpOnly cookie on page load / reload.
+  useEffect(() => {
+    let cancelled = false;
+    void restoreSession()
+      .then((session) => {
+        if (cancelled) return;
+        if (session.authenticated && session.is_staff) {
+          setAuthenticated(true);
+          setOperator({
+            card: session.card,
+            is_staff: true,
+            staff_priority: session.staff_priority,
+          });
+        }
+      })
+      .catch(() => {
+        // Unauthenticated or server unavailable; fall back to LoginView cleanly.
+      })
+      .finally(() => {
+        if (!cancelled) setAuthChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     void loadPublicStatus();
@@ -123,8 +166,8 @@ export default function App() {
   }, [loadPublicStatus]);
 
   useEffect(() => {
-    if (!token) return;
-    void loadPrivateData(token);
+    if (!authenticated) return;
+    void loadPrivateData();
     void fetchCatalog()
       .then((res) => {
         if (Array.isArray(res.ranks)) {
@@ -137,10 +180,17 @@ export default function App() {
 
     if (!autoRefresh) return;
     const timer = window.setInterval(() => {
-      void loadPrivateData(token);
+      void loadPrivateData();
     }, 10000);
     return () => window.clearInterval(timer);
-  }, [token, autoRefresh, loadPrivateData]);
+  }, [authenticated, autoRefresh, loadPrivateData]);
+
+  // Keep active section synced with URL hash so reloads land on the same page.
+  useEffect(() => {
+    if (authenticated && window.location.hash !== `#${activeSection}`) {
+      window.history.replaceState(null, '', `#${activeSection}`);
+    }
+  }, [authenticated, activeSection]);
 
   const activeSanctionCount = useMemo(() => {
     if (!overview) return 0;
@@ -152,19 +202,24 @@ export default function App() {
     }, 0);
   }, [overview]);
 
-  function handleAuthenticated(auth: AuthResponse, staffPriority: number) {
-    setToken(auth.token);
+  function handleAuthenticated(session: SessionResponse) {
+    setAuthenticated(true);
     setOperator({
-      card: auth.card,
+      card: session.card,
       is_staff: true,
-      staff_priority: staffPriority,
+      staff_priority: session.staff_priority,
     });
-    setActiveSection('overview');
+    setActiveSection(readInitialSection());
     setAdminError(null);
   }
 
-  function handleSignOut() {
-    setToken(null);
+  async function handleSignOut() {
+    try {
+      await logoutSession();
+    } catch {
+      // Clear local UI state even if server is unreachable.
+    }
+    setAuthenticated(false);
     setOperator(null);
     setOverview(null);
     setAdminError(null);
@@ -178,7 +233,15 @@ export default function App() {
     setActiveSection(section);
   }
 
-  if (!token) {
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-[#0c0c0e] text-zinc-400 flex items-center justify-center p-4 text-[12px] font-mono">
+        Checking session...
+      </div>
+    );
+  }
+
+  if (!authenticated) {
     return (
       <LoginView
         platformStatus={platformStatus}
@@ -198,7 +261,7 @@ export default function App() {
         operator={operator}
         activeSanctionCount={activeSanctionCount}
         onlinePlayerCount={world ? world.snapshot.players.length : null}
-        onSignOut={handleSignOut}
+        onSignOut={() => void handleSignOut()}
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
       />
@@ -264,7 +327,6 @@ export default function App() {
 
           {activeSection === 'players' && (
             <PlayersPage
-              token={token}
               overview={overview}
               world={world}
               catalogRanks={catalogRanks}
@@ -276,15 +338,11 @@ export default function App() {
           )}
 
           {activeSection === 'console' && (
-            <ConsolePage
-              token={token}
-              onAfterCommand={() => loadPrivateData(token)}
-            />
+            <ConsolePage onAfterCommand={() => loadPrivateData()} />
           )}
 
           {activeSection === 'moderation' && (
             <ModerationPage
-              token={token}
               overview={overview}
               error={adminError}
               onInspectPlayer={(username) => handleNavigate('players', username)}
@@ -292,13 +350,10 @@ export default function App() {
             />
           )}
 
-          {activeSection === 'logs' && (
-            <LogsPage token={token} overview={overview} />
-          )}
+          {activeSection === 'logs' && <LogsPage overview={overview} />}
 
           {activeSection === 'settings' && (
             <SettingsPage
-              token={token}
               operator={operator}
               platformStatus={platformStatus}
               world={world}

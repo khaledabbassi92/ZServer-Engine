@@ -13,7 +13,6 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { Notice } from '../ui/Notice';
 
 interface ModerationPageProps {
-  token: string;
   overview: AdminOverviewResponse | null;
   error: string | null;
   onInspectPlayer: (username: string) => void;
@@ -30,7 +29,6 @@ interface FlatPunishment extends PunishmentRecord {
 }
 
 export function ModerationPage({
-  token,
   overview,
   error,
   onInspectPlayer,
@@ -114,7 +112,7 @@ export function ModerationPage({
   async function runCmd(command: string) {
     setCmdBusy(true);
     try {
-      const res = await dispatchServerCommand(token, command);
+      const res = await dispatchServerCommand(command);
       setCmdOutput({
         command,
         ok: res.ok,

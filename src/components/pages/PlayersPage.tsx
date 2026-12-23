@@ -23,7 +23,6 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { Notice } from '../ui/Notice';
 
 interface PlayersPageProps {
-  token: string;
   overview: AdminOverviewResponse | null;
   world: WorldStateResponse | null;
   catalogRanks: RankDefinition[];
@@ -44,7 +43,6 @@ type PendingDialog =
   | { kind: 'revoke_rank'; username: string; rankId: string; scopeServerId: string | null };
 
 export function PlayersPage({
-  token,
   overview,
   world,
   catalogRanks,
@@ -184,7 +182,7 @@ export function PlayersPage({
   async function runCmd(command: string) {
     setCmdBusy(true);
     try {
-      const res = await dispatchServerCommand(token, command);
+      const res = await dispatchServerCommand(command);
       setCmdOutput({
         command,
         ok: res.ok,

@@ -12,7 +12,6 @@ import type { AdminOverviewResponse, PlatformLogsResponse } from '../../types/ae
 import { Notice } from '../ui/Notice';
 
 interface LogsPageProps {
-  token: string;
   overview: AdminOverviewResponse | null;
 }
 
@@ -38,7 +37,7 @@ const FILTER_OPTIONS: { id: FilterCategory; label: string }[] = [
   { id: 'error', label: 'Errors & warnings' },
 ];
 
-export function LogsPage({ token, overview }: LogsPageProps) {
+export function LogsPage({ overview }: LogsPageProps) {
   const [category, setCategory] = useState<FilterCategory>('all');
   const [limit, setLimit] = useState(160);
   const [query, setQuery] = useState('');
@@ -51,14 +50,14 @@ export function LogsPage({ token, overview }: LogsPageProps) {
     setBusy(true);
     setError(null);
     try {
-      const res = await fetchPlatformLogs(token, 'all', limit);
+      const res = await fetchPlatformLogs('all', limit);
       setData(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load server logs.');
     } finally {
       setBusy(false);
     }
-  }, [token, limit]);
+  }, [limit]);
 
   useEffect(() => {
     void loadLogs();
@@ -137,7 +136,7 @@ export function LogsPage({ token, overview }: LogsPageProps) {
   async function handleDownload(kind: 'http' | 'rust') {
     setError(null);
     try {
-      await downloadPlatformLog(token, kind);
+      await downloadPlatformLog(kind);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Log download failed.');
     }

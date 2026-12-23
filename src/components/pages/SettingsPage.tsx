@@ -18,7 +18,6 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { Notice } from '../ui/Notice';
 
 interface SettingsPageProps {
-  token: string;
   operator: MeResponse | null;
   platformStatus: PlatformStatusResponse | null;
   world: WorldStateResponse | null;
@@ -28,7 +27,6 @@ interface SettingsPageProps {
 }
 
 export function SettingsPage({
-  token,
   operator,
   platformStatus,
   world,
@@ -76,7 +74,7 @@ export function SettingsPage({
     setBusy(true);
     setStatusMessage(null);
     try {
-      const res = await dispatchServerCommand(token, command);
+      const res = await dispatchServerCommand(command);
       setCmdOutput({
         command,
         ok: res.ok,
@@ -115,7 +113,7 @@ export function SettingsPage({
     setBusy(true);
     setCmdOutput(null);
     try {
-      const res = await restartRustProcess(token);
+      const res = await restartRustProcess();
       setStatusMessage(res.message);
       window.setTimeout(() => {
         void onRefresh();
@@ -135,7 +133,7 @@ export function SettingsPage({
     setBusy(true);
     setStatusMessage(null);
     try {
-      const res = await runHeadlessDemo(token);
+      const res = await runHeadlessDemo();
       setDemoResult(res);
     } catch (err) {
       setCmdOutput({
@@ -157,7 +155,7 @@ export function SettingsPage({
       return;
     }
     try {
-      const res = await evaluateRankPermission(token, {
+      const res = await evaluateRankPermission({
         username: evalUser.trim(),
         permission_node: evalPerm.trim(),
         server_id: evalServerId.trim() || undefined,
@@ -467,8 +465,8 @@ export function SettingsPage({
             </div>
             <div className="px-3 py-2.5">
               <div className="text-[10.5px] text-zinc-500">Session Security</div>
-              <div className="text-zinc-200 mt-0.5">In-memory Bearer token</div>
-              <div className="text-[10.5px] text-zinc-500 mt-0.5">Cleared on reload or sign out</div>
+              <div className="text-zinc-200 mt-0.5">HttpOnly session cookie</div>
+              <div className="text-[10.5px] text-zinc-500 mt-0.5">Persists across reloads until sign out or expiry</div>
             </div>
           </div>
 

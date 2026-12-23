@@ -14,7 +14,6 @@ interface ConsoleEntry {
 }
 
 interface ConsolePageProps {
-  token: string;
   onAfterCommand: () => Promise<void>;
 }
 
@@ -27,7 +26,7 @@ const QUICK_COMMANDS = [
   '/rank sweep',
 ];
 
-export function ConsolePage({ token, onAfterCommand }: ConsolePageProps) {
+export function ConsolePage({ onAfterCommand }: ConsolePageProps) {
   const [command, setCommand] = useState('');
   const [announce, setAnnounce] = useState('');
   const [running, setRunning] = useState(false);
@@ -61,7 +60,7 @@ export function ConsolePage({ token, onAfterCommand }: ConsolePageProps) {
     setRunning(true);
     const time = new Date().toISOString().slice(11, 19);
     try {
-      const res = await dispatchServerCommand(token, trimmed);
+      const res = await dispatchServerCommand(trimmed);
       const joined = res.lines.join(' ').toLowerCase();
       const denied = !res.ok && (joined.includes('permission') || joined.includes('denied') || joined.includes('unauthorized') || joined.includes('forbidden'));
       setEntries((prev) => [
