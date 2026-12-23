@@ -412,7 +412,6 @@ mod tests {
             color_hex: "#22D3EE".into(),
             required_ranks: vec!["HAZMAT-VETERAN".into(), "BIO-PATRON".into()],
             cosmetic_loadout_tag: "decon-protocol-cyan".into(),
-            modifier_group: None,
             modifiers: RankGameplayModifiers::default(),
             description: String::new(),
         }];
