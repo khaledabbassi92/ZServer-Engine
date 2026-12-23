@@ -1,0 +1,17 @@
+# Example configuration for initial OVERSEER provisioning (copy to config/admin.toml).
+# Set AEGIS_ADMIN_CONFIG to point to a custom path if desired.
+#
+# Choose ONE password source:
+#   - Set AEGIS_ADMIN_PASSWORD in your environment (recommended), OR
+#   - Paste an Argon2id hash generated via `zs-server hash-password <password>` into `password_hash`, OR
+#   - For local/private dev only, set `password` (minimum 8 characters; never commit real credentials).
+
+[admin]
+enabled = true
+username = "kloo"
+display_name = "kloo"
+password_env = "AEGIS_ADMIN_PASSWORD"
+password_hash = ""
+password = ""
+role_id = "OVERSEER"
+default_rank_id = "RECON-ASSET"

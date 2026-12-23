@@ -69,20 +69,20 @@ export function OperativesPanel({
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
       {/* Left: Roster Table */}
-      <div className="xl:col-span-8 bg-[#111827] border border-slate-800 rounded-xl p-5">
+      <div className="xl:col-span-8 bg-[#0c0c10] border border-zinc-800/90 rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-100">
+            <h2 className="text-2xl font-bold italic text-zinc-50">
               Persistent Operative Roster
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-zinc-400 mt-0.5">
               Authoritative SQLite/PostgreSQL accounts, progression curves, multi-rank clearances, and moderation records.
             </p>
           </div>
           <div className="flex items-center gap-2">
             <div className="relative">
               <Search
-                className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+                className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2"
                 aria-hidden="true"
               />
               <input
@@ -90,13 +90,13 @@ export function OperativesPanel({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Filter operator or rank..."
-                className="pl-8 pr-3 py-1.5 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="pl-8 pr-3 py-1.5 bg-[#050507] border border-zinc-800/90 rounded-lg text-xs text-zinc-50 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-red-600"
               />
             </div>
             <button
               type="button"
               onClick={onRefresh}
-              className="p-1.5 bg-[#0B0F17] border border-slate-800 rounded-lg text-slate-300 hover:text-slate-100 hover:border-slate-700"
+              className="p-1.5 bg-[#050507] border border-zinc-800/90 rounded-lg text-zinc-300 hover:text-zinc-50 hover:border-zinc-700"
               title="Refresh roster"
             >
               <RefreshCw className="w-4 h-4" aria-hidden="true" />
@@ -105,14 +105,14 @@ export function OperativesPanel({
         </div>
 
         {!token ? (
-          <div className="p-6 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs text-slate-400">
+          <div className="p-6 bg-[#050507] border border-zinc-800/90 rounded-lg text-xs text-zinc-400">
             Sign in to inspect the live account roster and manage operator ranks or moderation history.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-slate-800 text-slate-400 font-medium">
+                <tr className="border-b border-zinc-800/90 text-zinc-400 font-medium">
                   <th className="py-2.5 pr-3">Operator</th>
                   <th className="py-2.5 px-3">Level / XP</th>
                   <th className="py-2.5 px-3">Active Clearances</th>
@@ -120,7 +120,7 @@ export function OperativesPanel({
                   <th className="py-2.5 pl-3 text-right">Sanctions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70">
+              <tbody className="divide-y divide-zinc-900">
                 {filtered.map((row) => {
                   const isSelected = activePlayer?.card.username === row.card.username;
                   const activeRanks = [
@@ -134,20 +134,20 @@ export function OperativesPanel({
                       key={row.card.account_id}
                       onClick={() => setSelectedUser(row.card.username)}
                       className={`cursor-pointer transition-colors ${
-                        isSelected ? 'bg-slate-800/60' : 'hover:bg-slate-800/30'
+                        isSelected ? 'bg-zinc-900/80' : 'hover:bg-zinc-900/30'
                       }`}
                     >
                       <td className="py-3 pr-3">
-                        <div className="font-semibold text-slate-100">{row.card.username}</div>
-                        <div className="text-[11px] font-mono text-slate-500">
+                        <div className="font-semibold text-zinc-50">{row.card.username}</div>
+                        <div className="text-[11px] font-mono text-zinc-500">
                           {row.card.account_id.slice(0, 8)}
                         </div>
                       </td>
                       <td className="py-3 px-3 font-mono tabular-nums">
-                        <div className="text-slate-100">
+                        <div className="text-zinc-50">
                           LVL {row.card.progression.stats.level}
                         </div>
-                        <div className="text-[11px] text-slate-400">
+                        <div className="text-[11px] text-zinc-400">
                           {row.card.progression.stats.total_xp.toLocaleString()} XP
                         </div>
                       </td>
@@ -168,11 +168,11 @@ export function OperativesPanel({
                           ))}
                         </div>
                       </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-200">
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-zinc-200">
                         {row.card.progression.stats.kills.toLocaleString()}
                       </td>
                       <td className="py-3 pl-3 text-right font-mono tabular-nums">
-                        <span className={activePunishments > 0 ? 'text-amber-400' : 'text-slate-500'}>
+                        <span className={activePunishments > 0 ? 'text-amber-400' : 'text-zinc-500'}>
                           {activePunishments}
                         </span>
                       </td>
@@ -181,7 +181,7 @@ export function OperativesPanel({
                 })}
                 {filtered.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="py-6 text-center text-slate-500">
+                    <td colSpan={5} className="py-6 text-center text-zinc-500">
                       No matching operators found.
                     </td>
                   </tr>
@@ -193,39 +193,39 @@ export function OperativesPanel({
       </div>
 
       {/* Right: Operator Inspector & Staff Actions */}
-      <div className="xl:col-span-4 bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-5">
+      <div className="xl:col-span-4 bg-[#0c0c10] border border-zinc-800/90 rounded-xl p-5 space-y-5">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+          <h3 className="text-lg font-bold italic text-zinc-50 flex items-center gap-2">
             <UserCheck className="w-4 h-4 text-emerald-400" aria-hidden="true" />
             <span>Operator Administration</span>
           </h3>
-          <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+          <label className="flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer">
             <input
               type="checkbox"
               checked={dryRun}
               onChange={(e) => setDryRun(e.target.checked)}
-              className="rounded border-slate-700 bg-[#0B0F17] text-emerald-500 focus:ring-emerald-500"
+              className="rounded border-zinc-700 bg-[#050507] text-red-500 focus:ring-red-600"
             />
             <span>Dry-run</span>
           </label>
         </div>
 
         {!activePlayer ? (
-          <div className="text-xs text-slate-400">
+          <div className="text-xs text-zinc-400">
             Select an operator from the roster to inspect clearances, adjust XP, or manage moderation status.
           </div>
         ) : (
           <div className="space-y-4">
-            <div className="p-3 bg-[#0B0F17] border border-slate-800 rounded-lg">
+            <div className="p-3 bg-[#050507] border border-zinc-800/90 rounded-lg">
               <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-slate-100">
+                <span className="text-sm font-semibold text-zinc-50">
                   {activePlayer.card.username}
                 </span>
                 <span className="text-xs font-mono tabular-nums text-emerald-400">
                   LVL {activePlayer.card.progression.stats.level}
                 </span>
               </div>
-              <div className="text-[11px] font-mono text-slate-400 mt-1">
+              <div className="text-[11px] font-mono text-zinc-400 mt-1">
                 Synergies:{' '}
                 {activePlayer.card.identity.unlocked_synergies.length > 0
                   ? activePlayer.card.identity.unlocked_synergies.join(', ')
@@ -235,15 +235,15 @@ export function OperativesPanel({
 
             {/* Rank Grant / Revoke */}
             <div className="space-y-2">
-              <div className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                <Award className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
+              <div className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
+                <Award className="w-3.5 h-3.5 text-red-400" aria-hidden="true" />
                 <span>Multi-Rank Assignment</span>
               </div>
               <select
                 value={rankId}
                 onChange={(e) => setRankId(e.target.value)}
                 aria-label="Rank selection"
-                className="w-full px-2.5 py-2 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-full px-2.5 py-2 bg-[#050507] border border-zinc-800/90 rounded-lg text-xs text-zinc-50 focus:outline-none focus:ring-2 focus:ring-red-600"
               >
                 {(catalog?.ranks ?? []).map((r) => (
                   <option key={r.id} value={r.id}>
@@ -258,7 +258,7 @@ export function OperativesPanel({
                   onChange={(e) => setRankDuration(e.target.value)}
                   placeholder="perm, 24h, 7d"
                   aria-label="Rank duration"
-                  className="px-2.5 py-1.5 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs font-mono text-slate-100"
+                  className="px-2.5 py-1.5 bg-[#050507] border border-zinc-800/90 rounded-lg text-xs font-mono text-zinc-50"
                 />
                 <input
                   type="text"
@@ -266,7 +266,7 @@ export function OperativesPanel({
                   onChange={(e) => setRankScope(e.target.value)}
                   placeholder="global or sector-id"
                   aria-label="Rank scope"
-                  className="px-2.5 py-1.5 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs font-mono text-slate-100"
+                  className="px-2.5 py-1.5 bg-[#050507] border border-zinc-800/90 rounded-lg text-xs font-mono text-zinc-50"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -278,7 +278,7 @@ export function OperativesPanel({
                       `/rank grant ${activePlayer.card.username} ${rankId} ${rankDuration} ${rankScope} "Console grant"`,
                     )
                   }
-                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-slate-950 font-semibold text-xs rounded-lg"
+                  className="px-3 py-1.5 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white italic font-semibold text-xs rounded-lg"
                 >
                   Grant Rank
                 </button>
@@ -290,7 +290,7 @@ export function OperativesPanel({
                       `/rank revoke ${activePlayer.card.username} ${rankId} "Console revocation" --confirm`,
                     )
                   }
-                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 font-medium text-xs rounded-lg"
+                  className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-50 font-medium text-xs rounded-lg"
                 >
                   Revoke Rank
                 </button>
@@ -298,8 +298,8 @@ export function OperativesPanel({
             </div>
 
             {/* XP Controls */}
-            <div className="space-y-2 pt-3 border-t border-slate-800">
-              <div className="text-xs font-medium text-slate-300">Progression Control</div>
+            <div className="space-y-2 pt-3 border-t border-zinc-800/90">
+              <div className="text-xs font-medium text-zinc-300">Progression Control</div>
               <div className="flex items-center gap-2">
                 <input
                   type="number"
@@ -307,7 +307,7 @@ export function OperativesPanel({
                   value={xpAmount}
                   onChange={(e) => setXpAmount(e.target.value)}
                   aria-label="XP amount"
-                  className="flex-1 px-2.5 py-1.5 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs font-mono tabular-nums text-slate-100"
+                  className="flex-1 px-2.5 py-1.5 bg-[#050507] border border-zinc-800/90 rounded-lg text-xs font-mono tabular-nums text-zinc-50"
                 />
                 <button
                   type="button"
@@ -315,7 +315,7 @@ export function OperativesPanel({
                   onClick={() =>
                     void execAdminCmd(`/xp grant ${activePlayer.card.username} ${xpAmount}`)
                   }
-                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 text-xs font-medium rounded-lg whitespace-nowrap"
+                  className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-50 text-xs font-medium rounded-lg whitespace-nowrap"
                 >
                   Grant XP
                 </button>
@@ -323,8 +323,8 @@ export function OperativesPanel({
             </div>
 
             {/* Moderation Actions */}
-            <div className="space-y-2 pt-3 border-t border-slate-800">
-              <div className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+            <div className="space-y-2 pt-3 border-t border-zinc-800/90">
+              <div className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
                 <Ban className="w-3.5 h-3.5 text-red-400" aria-hidden="true" />
                 <span>Moderation Sanctions</span>
               </div>
@@ -334,7 +334,7 @@ export function OperativesPanel({
                 onChange={(e) => setModReason(e.target.value)}
                 placeholder="Audited sanction reason"
                 aria-label="Moderation reason"
-                className="w-full px-2.5 py-1.5 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs text-slate-100"
+                className="w-full px-2.5 py-1.5 bg-[#050507] border border-zinc-800/90 rounded-lg text-xs text-zinc-50"
               />
               <div className="grid grid-cols-3 gap-2">
                 <button
@@ -365,7 +365,7 @@ export function OperativesPanel({
                   onClick={() =>
                     void execAdminCmd(`/unban ${activePlayer.card.username} "${modReason}"`)
                   }
-                  className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-lg"
+                  className="px-2 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium rounded-lg"
                 >
                   Unban
                 </button>
@@ -380,7 +380,7 @@ export function OperativesPanel({
             )}
 
             {actionResult && (
-              <div className="p-2.5 bg-[#0B0F17] border border-slate-800 rounded-lg font-mono text-[11px] text-emerald-300 space-y-1">
+              <div className="p-2.5 bg-[#050507] border border-zinc-800/90 rounded-lg font-mono text-[11px] text-emerald-300 space-y-1">
                 {actionResult.lines.map((line, i) => (
                   <div key={i}>{line}</div>
                 ))}

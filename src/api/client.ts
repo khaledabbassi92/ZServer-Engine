@@ -1,13 +1,13 @@
 import type {
   AdminOverviewResponse,
   AuthResponse,
-  BootstrapStatusResponse,
-  CatalogResponse,
   CommandOutput,
   DemoRunResponse,
   MeResponse,
+  PlatformLogsResponse,
   PlatformStatusResponse,
   RankEvaluationResponse,
+  VerifyStaffResponse,
   WorldStateResponse,
 } from '../types/aegis';
 
@@ -48,24 +48,12 @@ async function apiRequest<T>(
       parsed && typeof parsed === 'object' && 'error' in parsed
         ? String((parsed as { error: unknown }).error)
         : `Request failed with status ${resp.status}`;
-    throw new Error(errMsg);
+    const err = new Error(errMsg) as Error & { status?: number };
+    err.status = resp.status;
+    throw err;
   }
 
   return parsed as T;
-}
-
-export function fetchBootstrapStatus(): Promise<BootstrapStatusResponse> {
-  return apiRequest<BootstrapStatusResponse>('/api/v1/auth/bootstrap-status');
-}
-
-export function bootstrapOverseer(
-  username: string,
-  password: string,
-): Promise<AuthResponse> {
-  return apiRequest<AuthResponse>('/api/v1/auth/bootstrap-overseer', {
-    method: 'POST',
-    body: { username, password },
-  });
 }
 
 export function loginOperator(username: string, password: string): Promise<AuthResponse> {
@@ -75,19 +63,15 @@ export function loginOperator(username: string, password: string): Promise<AuthR
   });
 }
 
-export function registerOperator(username: string, password: string): Promise<AuthResponse> {
-  return apiRequest<AuthResponse>('/api/v1/auth/register', {
+export function verifyStaff(token: string): Promise<VerifyStaffResponse> {
+  return apiRequest<VerifyStaffResponse>('/api/v1/admin/verify-staff', {
     method: 'POST',
-    body: { username, password },
+    token,
   });
 }
 
 export function fetchCurrentOperator(token: string): Promise<MeResponse> {
   return apiRequest<MeResponse>('/api/v1/auth/me', { token });
-}
-
-export function fetchCatalog(): Promise<CatalogResponse> {
-  return apiRequest<CatalogResponse>('/api/v1/catalog');
 }
 
 export function fetchWorldState(): Promise<WorldStateResponse> {
@@ -98,10 +82,7 @@ export function fetchAdminOverview(token: string): Promise<AdminOverviewResponse
   return apiRequest<AdminOverviewResponse>('/api/v1/admin/overview', { token });
 }
 
-export function dispatchServerCommand(
-  token: string,
-  command: string,
-): Promise<CommandOutput> {
+export function dispatchServerCommand(token: string, command: string): Promise<CommandOutput> {
   return apiRequest<CommandOutput>('/api/v1/admin/command', {
     method: 'POST',
     token,
@@ -124,6 +105,33 @@ export function fetchPlatformStatus(): Promise<PlatformStatusResponse> {
   return apiRequest<PlatformStatusResponse>('/api/platform/status');
 }
 
+export function fetchPlatformLogs(
+  token: string,
+  source: 'all' | 'http' | 'rust' | 'supervisor',
+  limit: number,
+): Promise<PlatformLogsResponse> {
+  const qs = new URLSearchParams({ source, limit: String(limit) });
+  return apiRequest<PlatformLogsResponse>(`/api/platform/logs?${qs.toString()}`, { token });
+}
+
+export async function downloadPlatformLog(token: string, source: 'http' | 'rust'): Promise<void> {
+  const resp = await fetch(`/api/platform/logs/download?source=${source}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!resp.ok) {
+    throw new Error(`Log download failed with status ${resp.status}`);
+  }
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = source === 'rust' ? 'rust-server.log' : 'http-access.log';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 export function runHeadlessDemo(token: string): Promise<DemoRunResponse> {
   return apiRequest<DemoRunResponse>('/api/platform/demo', {
     method: 'POST',
@@ -138,9 +146,4 @@ export function restartRustProcess(token: string): Promise<{ ok: boolean; messag
     token,
     body: {},
   });
-}
-
-export function buildWsUrl(): string {
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${window.location.host}/ws`;
 }

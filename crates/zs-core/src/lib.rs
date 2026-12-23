@@ -5,6 +5,7 @@ pub mod security;
 pub mod types;
 
 pub use config::{
+    AdminAccountConfig, AdminConfig,
     DatabaseBackend, DatabaseConfig, DifficultyPreset, GameMode, GameplayConfig, NetworkConfig,
     ServerConfig,
 };

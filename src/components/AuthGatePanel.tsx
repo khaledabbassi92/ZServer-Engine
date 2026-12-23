@@ -49,17 +49,17 @@ export function AuthGatePanel({
   }
 
   return (
-    <div className="bg-[#111827] border border-slate-800 rounded-xl p-6 max-w-md w-full">
+    <div className="bg-[#0c0c10] border border-zinc-800/90 rounded-xl p-6 max-w-md w-full">
       <div className="flex items-start justify-between gap-4 mb-5">
         <div>
-          <h2 className="text-lg font-semibold text-slate-100">
+          <h2 className="text-2xl font-bold italic text-zinc-50">
             {activeMode === 'bootstrap'
               ? 'Claim Initial Overseer Account'
               : activeMode === 'register'
                 ? 'Register Field Operator'
                 : 'Operator Sign In'}
           </h2>
-          <p className="text-sm text-slate-400 mt-1">
+          <p className="text-sm text-zinc-400 mt-1">
             {activeMode === 'bootstrap'
               ? 'No Overseer exists on this shard yet. Create the primary administrative account to unlock command execution.'
               : 'Authenticate against the Rust server Argon2id store to manage ranks, waves, and live combat.'}
@@ -69,7 +69,7 @@ export function AuthGatePanel({
           <button
             type="button"
             onClick={onClose}
-            className="px-2.5 py-1 text-xs font-medium text-slate-400 hover:text-slate-100 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 whitespace-nowrap shrink-0"
+            className="px-2.5 py-1 text-xs font-medium text-zinc-400 hover:text-zinc-50 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 whitespace-nowrap shrink-0"
           >
             Close
           </button>
@@ -77,7 +77,7 @@ export function AuthGatePanel({
       </div>
 
       {!needsBootstrap && (
-        <div className="flex items-center gap-1 p-1 bg-[#0B0F17] border border-slate-800 rounded-lg mb-5">
+        <div className="flex items-center gap-1 p-1 bg-[#050507] border border-zinc-800/90 rounded-lg mb-5">
           <button
             type="button"
             onClick={() => {
@@ -86,8 +86,8 @@ export function AuthGatePanel({
             }}
             className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
               activeMode === 'login'
-                ? 'bg-slate-800 text-slate-100'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-zinc-900 text-zinc-50'
+                : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
@@ -101,8 +101,8 @@ export function AuthGatePanel({
             }}
             className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
               activeMode === 'register'
-                ? 'bg-slate-800 text-slate-100'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-zinc-900 text-zinc-50'
+                : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -115,7 +115,7 @@ export function AuthGatePanel({
         <div>
           <label
             htmlFor="auth-username"
-            className="block text-xs font-medium text-slate-300 mb-1.5"
+            className="block text-xs font-medium text-zinc-300 mb-1.5"
           >
             Operator Callsign
           </label>
@@ -129,14 +129,14 @@ export function AuthGatePanel({
             placeholder="e.g. OverseerVoss"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
-            className="w-full px-3 py-2 bg-[#0B0F17] border border-slate-800 rounded-lg text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="w-full px-3 py-2 bg-[#050507] border border-zinc-800/90 rounded-lg text-sm text-zinc-50 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-red-600"
           />
         </div>
 
         <div>
           <label
             htmlFor="auth-password"
-            className="block text-xs font-medium text-slate-300 mb-1.5"
+            className="block text-xs font-medium text-zinc-300 mb-1.5"
           >
             Passphrase
           </label>
@@ -149,7 +149,7 @@ export function AuthGatePanel({
             placeholder="Minimum 8 characters"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            className="w-full px-3 py-2 bg-[#0B0F17] border border-slate-800 rounded-lg text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="w-full px-3 py-2 bg-[#050507] border border-zinc-800/90 rounded-lg text-sm text-zinc-50 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-red-600"
           />
         </div>
 
@@ -162,7 +162,7 @@ export function AuthGatePanel({
         <button
           type="submit"
           disabled={submitting}
-          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-slate-950 font-semibold text-sm rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 whitespace-nowrap"
+          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white italic font-semibold text-sm rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 whitespace-nowrap"
         >
           <ShieldCheck className="w-4 h-4" aria-hidden="true" />
           <span>

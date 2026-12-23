@@ -1,0 +1,21 @@
+# Initial administrator provisioning configuration loaded by `zs-server` on startup.
+# Override the path with the AEGIS_ADMIN_CONFIG environment variable.
+#
+# This config ONLY runs when no OVERSEER account has been claimed yet and bootstrap is open.
+# Once the initial OVERSEER is provisioned, repeated restarts never recreate, overwrite, or
+# reset the account.
+#
+# Password resolution order (first non-empty value wins):
+#   1. Environment variable named in `password_env` (recommended)
+#   2. `password_hash` (Argon2id PHC string from `zs-server hash-password <password>`)
+#   3. `password` (plaintext fallback for local/private dev only — never commit real secrets)
+
+[admin]
+enabled = false
+username = ""
+display_name = ""
+password_env = "AEGIS_ADMIN_PASSWORD"
+password_hash = ""
+password = ""
+role_id = "OVERSEER"
+default_rank_id = "RECON-ASSET"

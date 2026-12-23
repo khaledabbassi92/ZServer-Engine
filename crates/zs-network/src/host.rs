@@ -13,8 +13,8 @@ use zs_commands::{
 };
 use zs_core::security::{validate_new_username, validate_password_len, MAX_PASSWORD_LEN};
 use zs_core::{
-    AccountId, ContentPack, CoreError, CoreResult, DifficultyPreset, NonceReplayGuard,
-    ServerConfig, TokenBucket, Vec3,
+    AccountId, AdminConfig, ContentPack, CoreError, CoreResult, DifficultyPreset,
+    NonceReplayGuard, ServerConfig, TokenBucket, Vec3,
 };
 use zs_persistence::{
     hash_password, sha256_hex, verify_password, BootstrapState, PlatformStore, PunishmentType,
@@ -28,6 +28,23 @@ impl Default for ServerMetrics {
     fn default() -> Self {
         Self::new()
     }
+}
+
+
+/// Result of running initial OVERSEER provisioning from `admin.toml` on startup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdminProvisionOutcome {
+    /// `admin.enabled` is `false`.
+    Disabled,
+    /// An OVERSEER already exists or the one-time bootstrap marker has already been claimed.
+    AlreadyClaimed,
+    /// Bootstrap is open, but no password source (`password_env`, `password_hash`, `password`) was set.
+    NoCredentialsConfigured,
+    /// Initial OVERSEER account was created and assigned `OVERSEER` atomically.
+    Provisioned {
+        account_id: AccountId,
+        username: String,
+    },
 }
 
 pub struct ServerMetrics {
@@ -247,6 +264,128 @@ impl GameServerHost {
     /// State of the one-time web bootstrap, as seen by the store.
     pub async fn bootstrap_state(&self) -> CoreResult<BootstrapState> {
         self.store.bootstrap_state(BOOTSTRAP_RANK_ID).await
+    }
+
+
+    /// Provisions the initial `OVERSEER` account from `admin.toml` only when bootstrap is still
+    /// open and no `OVERSEER` has ever been claimed. Reuses the exact same atomic store claim,
+    /// Argon2 hashing, and rank assignment path as `register_overseer_bootstrap`.
+    ///
+    /// If an `OVERSEER` already exists or was previously claimed, this returns
+    /// `Ok(AdminProvisionOutcome::AlreadyClaimed)` without recreating, overwriting, or resetting
+    /// any account. Plaintext passwords and hashes are never logged or returned.
+    pub async fn provision_initial_admin_from_config(
+        &self,
+        cfg: &AdminConfig,
+    ) -> CoreResult<AdminProvisionOutcome> {
+        let admin = &cfg.admin;
+        if !admin.enabled {
+            return Ok(AdminProvisionOutcome::Disabled);
+        }
+        cfg.validate()?;
+
+        let role_id = admin.role_id.trim();
+        let default_rank_id = admin.default_rank_id.trim();
+        if role_id != BOOTSTRAP_RANK_ID {
+            return Err(CoreError::Config(format!(
+                "admin.role_id must be `{BOOTSTRAP_RANK_ID}` for initial provisioning (got `{role_id}`)"
+            )));
+        }
+        {
+            let reg = self.ranks.read().await;
+            if reg.get(BOOTSTRAP_RANK_ID).is_none() {
+                return Err(CoreError::Config(format!(
+                    "rank `{BOOTSTRAP_RANK_ID}` is not defined in the loaded content"
+                )));
+            }
+            if reg.get(default_rank_id).is_none() {
+                return Err(CoreError::Config(format!(
+                    "admin.default_rank_id `{default_rank_id}` is not defined in the loaded content"
+                )));
+            }
+        }
+
+        // Check bootstrap state first: never overwrite or reset an already-claimed OVERSEER,
+        // and do not require admin password env vars on subsequent restarts.
+        let bs = self.bootstrap_state().await?;
+        if !bs.is_open() {
+            tracing::info!(
+                target: "audit",
+                claim_recorded = bs.claim_recorded,
+                active_overseers = bs.active_holders,
+                "initial {BOOTSTRAP_RANK_ID} already claimed; skipping admin.toml provisioning"
+            );
+            return Ok(AdminProvisionOutcome::AlreadyClaimed);
+        }
+
+        let username = validate_new_username(&admin.username)?;
+
+        let env_name = admin.password_env.trim();
+        let env_password = if !env_name.is_empty() {
+            std::env::var(env_name).ok().filter(|v| !v.is_empty())
+        } else {
+            None
+        };
+
+        let pw_hash = if let Some(pw) = env_password {
+            validate_password_len(&pw)?;
+            self.hash_password_blocking(&pw).await?
+        } else if !admin.password_hash.trim().is_empty() {
+            let h = admin.password_hash.trim();
+            if !h.starts_with("$argon2") {
+                return Err(CoreError::Config(
+                    "admin.password_hash must be an Argon2 PHC string starting with `$argon2`"
+                        .into(),
+                ));
+            }
+            h.to_string()
+        } else if !admin.password.is_empty() {
+            validate_password_len(&admin.password)?;
+            tracing::warn!(
+                target: "audit",
+                username = %username,
+                "provisioning initial {BOOTSTRAP_RANK_ID} from plaintext `admin.password`; prefer `password_env` or `password_hash` in production"
+            );
+            self.hash_password_blocking(&admin.password).await?
+        } else {
+            tracing::warn!(
+                target: "audit",
+                username = %username,
+                "admin.toml enabled `{username}` while bootstrap is open, but no password source was configured; skipping provisioning"
+            );
+            return Ok(AdminProvisionOutcome::NoCredentialsConfigured);
+        };
+
+        let acct = match self
+            .store
+            .claim_initial_overseer(&username, &pw_hash, default_rank_id, BOOTSTRAP_RANK_ID)
+            .await
+        {
+            Ok(a) => a,
+            Err(CoreError::Conflict(_)) if !self.bootstrap_state().await?.is_open() => {
+                return Ok(AdminProvisionOutcome::AlreadyClaimed);
+            }
+            Err(e) => return Err(e),
+        };
+
+        let display_name = admin.display_name.trim();
+        if !display_name.is_empty() && display_name != acct.username {
+            self.store
+                .update_profile(acct.id, display_name, "", None)
+                .await?;
+        }
+
+        tracing::info!(
+            target: "audit",
+            account = %acct.id,
+            username = %acct.username,
+            role = BOOTSTRAP_RANK_ID,
+            "initial {BOOTSTRAP_RANK_ID} account provisioned from admin.toml; bootstrap is now closed"
+        );
+        Ok(AdminProvisionOutcome::Provisioned {
+            account_id: acct.id,
+            username: acct.username,
+        })
     }
 
     /// Claims the initial OVERSEER account.

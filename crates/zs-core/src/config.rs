@@ -222,3 +222,100 @@ impl ServerConfig {
         Ok(())
     }
 }
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdminAccountConfig {
+    pub enabled: bool,
+    pub username: String,
+    pub display_name: String,
+    pub password_env: String,
+    pub password_hash: String,
+    pub password: String,
+    pub role_id: String,
+    pub default_rank_id: String,
+}
+
+impl std::fmt::Debug for AdminAccountConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminAccountConfig")
+            .field("enabled", &self.enabled)
+            .field("username", &self.username)
+            .field("display_name", &self.display_name)
+            .field("password_env", &self.password_env)
+            .field(
+                "password_hash",
+                &if self.password_hash.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field(
+                "password",
+                &if self.password.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("role_id", &self.role_id)
+            .field("default_rank_id", &self.default_rank_id)
+            .finish()
+    }
+}
+
+impl Default for AdminAccountConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            username: String::new(),
+            display_name: String::new(),
+            password_env: "AEGIS_ADMIN_PASSWORD".into(),
+            password_hash: String::new(),
+            password: String::new(),
+            role_id: "OVERSEER".into(),
+            default_rank_id: "RECON-ASSET".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AdminConfig {
+    pub admin: AdminAccountConfig,
+}
+
+impl AdminConfig {
+    pub fn load_from_file(path: impl AsRef<Path>) -> CoreResult<Self> {
+        let raw = std::fs::read_to_string(path.as_ref())
+            .map_err(|e| CoreError::Config(format!("failed to read admin config: {e}")))?;
+        let cfg: AdminConfig = toml::from_str(&raw)
+            .map_err(|e| CoreError::Config(format!("invalid admin TOML: {e}")))?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn validate(&self) -> CoreResult<()> {
+        if !self.admin.enabled {
+            return Ok(());
+        }
+        crate::security::validate_new_username(&self.admin.username)?;
+        if self.admin.role_id.trim().is_empty() {
+            return Err(CoreError::Config("admin.role_id must not be empty".into()));
+        }
+        if self.admin.default_rank_id.trim().is_empty() {
+            return Err(CoreError::Config(
+                "admin.default_rank_id must not be empty".into(),
+            ));
+        }
+        if !self.admin.password_hash.trim().is_empty()
+            && !self.admin.password_hash.trim().starts_with("$argon2")
+        {
+            return Err(CoreError::Config(
+                "admin.password_hash must be an Argon2 PHC string starting with `$argon2`".into(),
+            ));
+        }
+        Ok(())
+    }
+}

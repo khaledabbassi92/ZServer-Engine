@@ -3,12 +3,11 @@ import type { ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import dotenv from 'dotenv';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 
 dotenv.config();
@@ -20,17 +19,89 @@ const RUST_HTTP_BIND = process.env.AEGIS_HTTP_BIND || '127.0.0.1:8090';
 const RUST_QUIC_BIND = process.env.AEGIS_QUIC_BIND || '127.0.0.1:9000';
 const RUST_HTTP_ORIGIN = `http://${RUST_HTTP_BIND}`;
 const RUST_WS_ORIGIN = `ws://${RUST_HTTP_BIND}`;
+const ADMIN_CONFIG_PATH = process.env.AEGIS_ADMIN_CONFIG || 'config/admin.toml';
 const SESSION_SIGNING_SECRET =
   process.env.AEGIS_TOKEN_SECRET && process.env.AEGIS_TOKEN_SECRET.length >= 16
     ? process.env.AEGIS_TOKEN_SECRET
     : crypto.randomBytes(32).toString('hex');
 
-const MAX_LOG_LINES = 220;
+const LOG_DIR = path.resolve(process.cwd(), 'data', 'logs');
+const HTTP_LOG_FILE = resolveLogFile('http-access.log');
+const RUST_LOG_FILE = resolveLogFile('rust-server.log');
+const MAX_LOG_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_MEMORY_LOG_LINES = 240;
+
 const logBuffer: string[] = [];
+const httpLogBuffer: string[] = [];
 let rustChild: ChildProcess | null = null;
 let rustStartedAt: number | null = null;
 let rustBinaryUsed = 'none';
 let isShuttingDown = false;
+
+function resolveLogFile(filename: string): string {
+  const resolved = path.resolve(LOG_DIR, filename);
+  if (!resolved.startsWith(LOG_DIR + path.sep)) {
+    throw new Error(`Refused unsafe log path: ${filename}`);
+  }
+  return resolved;
+}
+
+function ensureLogDir() {
+  fs.mkdirSync(LOG_DIR, { recursive: true });
+}
+
+function rotateIfNeeded(filePath: string) {
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size >= MAX_LOG_FILE_BYTES) {
+      const backup = `${filePath}.1`;
+      if (fs.existsSync(backup)) {
+        fs.rmSync(backup, { force: true });
+      }
+      fs.renameSync(filePath, backup);
+    }
+  } catch {
+    // file does not exist yet
+  }
+}
+
+function appendLogFile(filePath: string, line: string) {
+  try {
+    ensureLogDir();
+    rotateIfNeeded(filePath);
+    fs.appendFileSync(filePath, `${line}\n`, 'utf8');
+  } catch {
+    // avoid crashing the supervisor if disk logging fails transiently
+  }
+}
+
+function readTailFromFile(filePath: string, limit: number): { lines: string[]; sizeBytes: number; totalLines: number } {
+  try {
+    const stat = fs.statSync(filePath);
+    const content = fs.readFileSync(filePath, 'utf8');
+    const allLines = content.split(/\r?\n/).filter((l) => l.length > 0);
+    return {
+      lines: allLines.slice(-limit),
+      sizeBytes: stat.size,
+      totalLines: allLines.length,
+    };
+  } catch {
+    return { lines: [], sizeBytes: 0, totalLines: 0 };
+  }
+}
+
+function getFileSize(filePath: string): number {
+  try {
+    return fs.statSync(filePath).size;
+  } catch {
+    return 0;
+  }
+}
+
+function sanitizeLogPath(rawUrl: string): string {
+  const withoutQuery = rawUrl.split('?')[0] || '/';
+  return withoutQuery.replace(/[\r\n\t]/g, '').slice(0, 180);
+}
 
 function pushLog(source: string, chunk: Buffer | string) {
   const text = chunk.toString('utf8');
@@ -39,55 +110,53 @@ function pushLog(source: string, chunk: Buffer | string) {
     if (!line) continue;
     const entry = `[${new Date().toISOString()}] [${source}] ${line}`;
     logBuffer.push(entry);
-    if (logBuffer.length > MAX_LOG_LINES) {
+    if (logBuffer.length > MAX_MEMORY_LOG_LINES) {
       logBuffer.shift();
     }
+    appendLogFile(RUST_LOG_FILE, entry);
   }
 }
 
+function pushHttpLog(entry: string) {
+  httpLogBuffer.push(entry);
+  if (httpLogBuffer.length > MAX_MEMORY_LOG_LINES) {
+    httpLogBuffer.shift();
+  }
+  appendLogFile(HTTP_LOG_FILE, entry);
+}
+
 function resolveRustBinary(): { cmd: string; args: string[]; label: string } {
-  const exeExt = process.platform === 'win32' ? '.exe' : '';
-  const releaseRel = `target/release/zs-server${exeExt}`;
-  const debugRel = `target/debug/zs-server${exeExt}`;
-  const releaseBin = path.resolve(process.cwd(), releaseRel);
-  const debugBin = path.resolve(process.cwd(), debugRel);
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const releaseBin = path.resolve(process.cwd(), `target/release/zs-server${ext}`);
+  const debugBin = path.resolve(process.cwd(), `target/debug/zs-server${ext}`);
   if (fs.existsSync(releaseBin)) {
-    return { cmd: releaseBin, args: [], label: releaseRel };
+    return { cmd: releaseBin, args: [], label: `target/release/zs-server${ext}` };
   }
   if (fs.existsSync(debugBin)) {
-    return { cmd: debugBin, args: [], label: debugRel };
+    return { cmd: debugBin, args: [], label: `target/debug/zs-server${ext}` };
   }
-  const homeCargo = path.join(os.homedir(), '.cargo', 'bin', `cargo${exeExt}`);
-  const appuserCargo = '/home/appuser/.cargo/bin/cargo';
-  const cargoBin = fs.existsSync(homeCargo)
-    ? homeCargo
-    : fs.existsSync(appuserCargo)
-      ? appuserCargo
-      : 'cargo';
+  const cargoBin = fs.existsSync('/home/appuser/.cargo/bin/cargo')
+    ? '/home/appuser/.cargo/bin/cargo'
+    : 'cargo';
   return { cmd: cargoBin, args: ['run', '-p', 'zs-server', '--'], label: 'cargo run -p zs-server' };
 }
 
 function buildRustEnv(): NodeJS.ProcessEnv {
   const existingPath = process.env.PATH || '';
-  const extraCargoDirs = [
-    path.join(os.homedir(), '.cargo', 'bin'),
-    ...(process.platform !== 'win32' ? ['/home/appuser/.cargo/bin'] : []),
-  ];
-  const pathParts = existingPath.split(path.delimiter).filter(Boolean);
-  for (const dir of extraCargoDirs) {
-    if (fs.existsSync(dir) && !pathParts.includes(dir)) {
-      pathParts.unshift(dir);
-    }
-  }
-  const nextPath = pathParts.join(path.delimiter);
+  const cargoPath = '/home/appuser/.cargo/bin';
+  const nextPath = existingPath.includes(cargoPath)
+    ? existingPath
+    : `${cargoPath}:${existingPath}`;
 
   fs.mkdirSync(path.resolve(process.cwd(), 'data'), { recursive: true });
+  ensureLogDir();
   return {
     ...process.env,
     PATH: nextPath,
     AEGIS_HTTP_BIND: RUST_HTTP_BIND,
     AEGIS_QUIC_BIND: RUST_QUIC_BIND,
     AEGIS_TOKEN_SECRET: SESSION_SIGNING_SECRET,
+    AEGIS_ADMIN_CONFIG: ADMIN_CONFIG_PATH,
     RUST_LOG: process.env.RUST_LOG || 'info,sqlx=warn',
   };
 }
@@ -130,7 +199,7 @@ function startRustServer() {
   });
 }
 
-async function verifyStaffAuthorization(req: Request): Promise<{ ok: boolean; status: number; body: unknown }> {
+async function verifyStaffAuthorization(req: Request): Promise<{ ok: boolean; status: number; body: unknown; username?: string }> {
   const auth = req.header('authorization');
   if (!auth || !auth.toLowerCase().startsWith('bearer ')) {
     return { ok: false, status: 401, body: { error: 'missing Authorization Bearer token' } };
@@ -140,8 +209,8 @@ async function verifyStaffAuthorization(req: Request): Promise<{ ok: boolean; st
       method: 'POST',
       headers: { Authorization: auth },
     });
-    const data = await resp.json().catch(() => ({}));
-    return { ok: resp.ok, status: resp.status, body: data };
+    const data = (await resp.json().catch(() => ({}))) as { username?: string };
+    return { ok: resp.ok, status: resp.status, body: data, username: data.username };
   } catch {
     return { ok: false, status: 503, body: { error: 'Rust server is unavailable' } };
   }
@@ -171,13 +240,42 @@ async function proxyToRust(req: Request, res: Response, targetPath: string) {
   }
 }
 
+function shouldPersistHttpLog(reqPath: string): boolean {
+  return (
+    reqPath.startsWith('/api/') ||
+    reqPath === '/health' ||
+    reqPath === '/metrics'
+  );
+}
+
 async function bootstrap() {
+  ensureLogDir();
+  pushLog('supervisor', `Local persistent log storage enabled at ${LOG_DIR}`);
   startRustServer();
 
   const app = express();
   app.use(express.json({ limit: '512kb' }));
 
-  // Supervisor status & logs
+  // Persist API/control HTTP requests locally on disk (never logs tokens, cookies, or request bodies/passwords).
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const reqPath = sanitizeLogPath(req.originalUrl || req.url);
+    if (!shouldPersistHttpLog(reqPath)) {
+      next();
+      return;
+    }
+    const started = Date.now();
+    const hasBearer = Boolean(req.header('authorization')?.toLowerCase().startsWith('bearer '));
+    const clientIp = (req.ip || req.socket.remoteAddress || 'unknown').replace(/[\r\n\t]/g, '').slice(0, 64);
+
+    res.on('finish', () => {
+      const durationMs = Date.now() - started;
+      const entry = `[${new Date().toISOString()}] [http] ${req.method} ${reqPath} -> ${res.statusCode} (${durationMs}ms) ip=${clientIp} auth=${hasBearer ? 'bearer' : 'none'}`;
+      pushHttpLog(entry);
+    });
+    next();
+  });
+
+  // Supervisor status & concise tail (full persisted logs are served via staff-only /api/platform/logs)
   app.get('/api/platform/status', async (_req: Request, res: Response) => {
     let rustHealthy = false;
     let rustHealthPayload: unknown = null;
@@ -196,10 +294,75 @@ async function bootstrap() {
       rust_healthy: rustHealthy,
       rust_pid: rustChild?.pid ?? null,
       rust_binary: rustBinaryUsed,
+      http_bind: RUST_HTTP_BIND,
+      quic_bind: RUST_QUIC_BIND,
+      admin_config_path: ADMIN_CONFIG_PATH,
+      log_dir: 'data/logs',
+      http_log_size_bytes: getFileSize(HTTP_LOG_FILE),
+      rust_log_size_bytes: getFileSize(RUST_LOG_FILE),
       uptime_secs: rustStartedAt ? Math.floor((Date.now() - rustStartedAt) / 1000) : 0,
       health: rustHealthPayload,
       logs: logBuffer.slice(-80),
     });
+  });
+
+  // Read persisted server-side logs (staff-only)
+  app.get('/api/platform/logs', async (req: Request, res: Response) => {
+    const authCheck = await verifyStaffAuthorization(req);
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json(authCheck.body);
+      return;
+    }
+
+    const rawSource = typeof req.query.source === 'string' ? req.query.source.toLowerCase() : 'all';
+    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 160;
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.floor(rawLimit), 10), 500) : 160;
+
+    const httpTail = readTailFromFile(HTTP_LOG_FILE, limit);
+    const rustTail = readTailFromFile(RUST_LOG_FILE, limit);
+
+    let entries: string[] = [];
+    if (rawSource === 'http') {
+      entries = httpTail.lines;
+    } else if (rawSource === 'rust') {
+      entries = rustTail.lines.filter((line) => line.includes('[zs-server'));
+    } else if (rawSource === 'supervisor') {
+      entries = rustTail.lines.filter((line) => line.includes('[supervisor]'));
+    } else {
+      entries = [...httpTail.lines, ...rustTail.lines].sort().slice(-limit);
+    }
+
+    res.json({
+      source: rawSource,
+      log_dir: 'data/logs',
+      entries,
+      http_size_bytes: httpTail.sizeBytes,
+      rust_size_bytes: rustTail.sizeBytes,
+      total_http_lines: httpTail.totalLines,
+      total_rust_lines: rustTail.totalLines,
+    });
+  });
+
+  // Download persisted log file (staff-only, strict allowlist)
+  app.get('/api/platform/logs/download', async (req: Request, res: Response) => {
+    const authCheck = await verifyStaffAuthorization(req);
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json(authCheck.body);
+      return;
+    }
+
+    const rawSource = typeof req.query.source === 'string' ? req.query.source.toLowerCase() : 'http';
+    const targetFile = rawSource === 'rust' ? RUST_LOG_FILE : rawSource === 'http' ? HTTP_LOG_FILE : null;
+    if (!targetFile) {
+      res.status(400).json({ error: 'invalid log source; expected http or rust' });
+      return;
+    }
+
+    const downloadName = rawSource === 'rust' ? 'rust-server.log' : 'http-access.log';
+    const content = fs.existsSync(targetFile) ? fs.readFileSync(targetFile, 'utf8') : '';
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+    res.send(content);
   });
 
   // Execute the real compiled `zs-server demo` verification suite (staff-only)
@@ -210,6 +373,7 @@ async function bootstrap() {
       return;
     }
 
+    pushLog('supervisor', `Demo verification invoked by staff user ${authCheck.username ?? 'unknown'}`);
     const resolved = resolveRustBinary();
     const demoArgs = [...resolved.args, 'demo'];
     try {
@@ -241,6 +405,7 @@ async function bootstrap() {
       res.status(authCheck.status).json(authCheck.body);
       return;
     }
+    pushLog('supervisor', `Restart requested by staff user ${authCheck.username ?? 'unknown'}`);
     if (rustChild) {
       rustChild.kill('SIGTERM');
     }
@@ -321,11 +486,13 @@ async function bootstrap() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Aegis Quarantine Command Console listening on http://0.0.0.0:${PORT}`);
+    pushLog('supervisor', `Aegis Admin & Ops Console listening on http://0.0.0.0:${PORT}`);
+    console.log(`Aegis Admin & Ops Console listening on http://0.0.0.0:${PORT}`);
   });
 
   const shutdown = () => {
     isShuttingDown = true;
+    pushLog('supervisor', 'Supervisor shutting down');
     if (rustChild) {
       rustChild.kill('SIGTERM');
     }

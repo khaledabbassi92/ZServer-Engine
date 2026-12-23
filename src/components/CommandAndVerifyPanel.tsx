@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FlaskConical, Play, RotateCw, Server, Terminal } from 'lucide-react';
+import { FlaskConical, Megaphone, Play, RotateCw, Server, Terminal } from 'lucide-react';
 import {
   dispatchServerCommand,
   restartRustProcess,
@@ -19,12 +19,10 @@ interface CommandAndVerifyPanelProps {
 }
 
 const PRESET_COMMANDS = [
-  '/help',
   '/who',
+  '/wave status',
   '/server info',
   '/server list',
-  '/rank list',
-  '/wave status',
 ];
 
 export function CommandAndVerifyPanel({
@@ -34,13 +32,17 @@ export function CommandAndVerifyPanel({
   onRefresh,
 }: CommandAndVerifyPanelProps) {
   const [commandInput, setCommandInput] = useState('/server info');
+  const [announceInput, setAnnounceInput] = useState('');
   const [consoleHistory, setConsoleHistory] = useState<
-    { id: string; cmd: string; ok: boolean; lines: string[] }[]
+    { id: string; cmd: string; ok: boolean; dryRun: boolean; lines: string[] }[]
   >([]);
   const [runningCmd, setRunningCmd] = useState(false);
   const [demoRunning, setDemoRunning] = useState(false);
   const [demoResult, setDemoResult] = useState<DemoRunResponse | null>(null);
+  const [demoError, setDemoError] = useState<string | null>(null);
+  const [confirmRestart, setConfirmRestart] = useState(false);
   const [restarting, setRestarting] = useState(false);
+  const [restartMsg, setRestartMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   async function executeCommand(raw: string) {
     const trimmed = raw.trim();
@@ -51,18 +53,24 @@ export function CommandAndVerifyPanel({
           id: `${Date.now()}`,
           cmd: trimmed,
           ok: false,
+          dryRun: false,
           lines: ['Sign in to execute commands against the Rust CommandEngine.'],
         },
         ...prev,
       ]);
       return;
     }
-
     setRunningCmd(true);
     try {
       const res = await dispatchServerCommand(token, trimmed);
       setConsoleHistory((prev) => [
-        { id: `${Date.now()}`, cmd: trimmed, ok: res.ok, lines: res.lines },
+        {
+          id: `${Date.now()}`,
+          cmd: trimmed,
+          ok: res.ok,
+          dryRun: Boolean(res.dry_run),
+          lines: res.lines,
+        },
         ...prev,
       ]);
       onRefresh();
@@ -72,6 +80,7 @@ export function CommandAndVerifyPanel({
           id: `${Date.now()}`,
           cmd: trimmed,
           ok: false,
+          dryRun: false,
           lines: [err instanceof Error ? err.message : 'Command error'],
         },
         ...prev,
@@ -84,15 +93,14 @@ export function CommandAndVerifyPanel({
   async function handleRunDemo() {
     if (!token) return;
     setDemoRunning(true);
+    setDemoError(null);
     try {
       const res = await runHeadlessDemo(token);
       setDemoResult(res);
     } catch (err) {
-      setDemoResult({
-        ok: false,
-        exit_code: 1,
-        output: err instanceof Error ? err.message : 'Failed to run verification suite',
-      });
+      const msg = err instanceof Error ? err.message : 'Failed to run verification suite';
+      setDemoError(msg);
+      setDemoResult({ ok: false, exit_code: 1, output: msg });
     } finally {
       setDemoRunning(false);
     }
@@ -100,24 +108,37 @@ export function CommandAndVerifyPanel({
 
   async function handleRestartRust() {
     if (!token) return;
+    setConfirmRestart(false);
     setRestarting(true);
+    setRestartMsg(null);
     try {
-      await restartRustProcess(token);
-      window.setTimeout(onRefresh, 1500);
+      const res = await restartRustProcess(token);
+      setRestartMsg({
+        ok: true,
+        text: res.message || 'Restarting authoritative Rust server process...',
+      });
+      window.setTimeout(onRefresh, 4000);
+    } catch (err) {
+      setRestartMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to restart Rust server',
+      });
     } finally {
       setRestarting(false);
     }
   }
 
+  const uptimeMinutes = ((platformStatus?.uptime_secs ?? 0) / 60).toFixed(1);
+
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         {/* Live Rust Command Console */}
-        <div className="xl:col-span-7 bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col">
+        <div className="xl:col-span-7 bg-[#0c0c10] border border-zinc-800/90 rounded-lg p-5 flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
-              <Terminal className="w-4 h-4 text-emerald-400" aria-hidden="true" />
-              <span>Authoritative Rust Command Console</span>
+            <h2 className="text-2xl font-bold italic text-zinc-50 flex items-center gap-2">
+              <Terminal className="w-4 h-4 text-red-500" aria-hidden="true" />
+              <span>Command Console</span>
             </h2>
             <div className="flex flex-wrap gap-1.5">
               {PRESET_COMMANDS.map((cmd) => (
@@ -128,7 +149,7 @@ export function CommandAndVerifyPanel({
                     setCommandInput(cmd);
                     void executeCommand(cmd);
                   }}
-                  className="px-2 py-1 bg-[#0B0F17] border border-slate-800 hover:border-slate-700 rounded text-[11px] font-mono text-slate-300 whitespace-nowrap shrink-0"
+                  className="px-2.5 py-1 bg-[#050507] border border-zinc-800 hover:border-red-700/70 rounded text-[11px] font-mono text-zinc-300 hover:text-zinc-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {cmd}
                 </button>
@@ -141,7 +162,7 @@ export function CommandAndVerifyPanel({
               e.preventDefault();
               void executeCommand(commandInput);
             }}
-            className="flex items-center gap-2 mb-4"
+            className="flex items-center gap-2 mb-2.5"
           >
             <input
               type="text"
@@ -149,31 +170,68 @@ export function CommandAndVerifyPanel({
               onChange={(e) => setCommandInput(e.target.value)}
               placeholder="/rank grant ReconOne FIELD-OPERATIVE perm global"
               aria-label="Server command input"
-              className="flex-1 px-3 py-2 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="flex-1 px-3 py-2 bg-[#050507] border border-zinc-800 rounded-md text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-red-600"
             />
             <button
               type="submit"
               disabled={runningCmd}
-              className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-slate-950 font-semibold text-xs rounded-lg whitespace-nowrap shrink-0"
+              className="flex items-center gap-1.5 px-4 py-2 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white italic font-semibold text-xs rounded-md whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Play className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{runningCmd ? 'Running...' : 'Execute'}</span>
             </button>
           </form>
 
-          <div className="flex-1 bg-[#0B0F17] border border-slate-800 rounded-lg p-3 overflow-y-auto max-h-[320px] min-h-[220px] font-mono text-xs space-y-3">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const msg = announceInput.trim();
+              if (!msg) return;
+              setAnnounceInput('');
+              void executeCommand(`/announce ${msg}`);
+            }}
+            className="flex items-center gap-2 mb-4"
+          >
+            <input
+              type="text"
+              value={announceInput}
+              onChange={(e) => setAnnounceInput(e.target.value)}
+              placeholder="Broadcast announcement to active shard..."
+              aria-label="Server announcement input"
+              className="flex-1 px-3 py-2 bg-[#050507] border border-zinc-800 rounded-md text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-red-600"
+            />
+            <button
+              type="submit"
+              disabled={runningCmd || !announceInput.trim()}
+              className="flex items-center gap-1.5 px-4 py-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 disabled:opacity-50 text-zinc-100 italic font-medium text-xs rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Megaphone className="w-3.5 h-3.5 text-red-400" aria-hidden="true" />
+              <span>Announce</span>
+            </button>
+          </form>
+
+          <div className="flex-1 bg-[#050507] border border-zinc-800/90 rounded-md p-3 overflow-y-auto max-h-[340px] min-h-[220px] font-mono text-xs space-y-3">
             {consoleHistory.length === 0 ? (
-              <div className="text-slate-500">
-                Commands dispatch through the Rust CommandEngine with Privilege Firewall and audit logging enabled.
+              <div className="text-zinc-500 font-sans italic">
+                Commands dispatch directly through the Rust CommandEngine with audit logging enabled.
               </div>
             ) : (
               consoleHistory.map((item) => (
                 <div key={item.id} className="space-y-1">
-                  <div className="text-slate-400">$ {item.cmd}</div>
+                  <div className="text-zinc-400">
+                    $ {item.cmd}{' '}
+                    {item.dryRun && <span className="text-amber-400">[dry run]</span>}
+                  </div>
                   {item.lines.map((line, idx) => (
                     <div
                       key={idx}
-                      className={item.ok ? 'text-emerald-300 pl-2' : 'text-red-300 pl-2'}
+                      className={
+                        item.dryRun
+                          ? 'text-amber-300 pl-2'
+                          : item.ok
+                            ? 'text-emerald-300 pl-2'
+                            : 'text-red-300 pl-2'
+                      }
                     >
                       {line}
                     </div>
@@ -185,86 +243,130 @@ export function CommandAndVerifyPanel({
         </div>
 
         {/* Supervised Rust Process & Logs */}
-        <div className="xl:col-span-5 bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col">
+        <div className="xl:col-span-5 bg-[#0c0c10] border border-zinc-800/90 rounded-lg p-5 flex flex-col">
           <div className="flex items-center justify-between gap-3 mb-3">
-            <h3 className="text-base font-semibold text-slate-100 flex items-center gap-2">
-              <Server className="w-4 h-4 text-sky-400" aria-hidden="true" />
+            <h3 className="text-2xl font-bold italic text-zinc-50 flex items-center gap-2">
+              <Server className="w-4 h-4 text-red-500" aria-hidden="true" />
               <span>Rust Runtime Process</span>
             </h3>
             <button
               type="button"
               disabled={!token || restarting}
-              onClick={() => void handleRestartRust()}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
+              onClick={() => setConfirmRestart(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-zinc-900 hover:bg-red-950/60 border border-red-900/70 disabled:opacity-50 text-zinc-100 italic text-xs font-medium rounded-md whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+              <RotateCw className="w-3.5 h-3.5 text-red-400" aria-hidden="true" />
               <span>{restarting ? 'Restarting...' : 'Restart Rust'}</span>
             </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 mb-3 text-xs font-mono tabular-nums">
-            <div className="p-2.5 bg-[#0B0F17] border border-slate-800 rounded-lg">
-              <div className="text-slate-400 text-[11px]">Health</div>
-              <div
-                className={
-                  platformStatus?.rust_healthy ? 'text-emerald-400 font-semibold' : 'text-amber-400'
-                }
-              >
-                {platformStatus?.rust_healthy ? 'ONLINE' : 'STARTING'}
+          {confirmRestart && (
+            <div className="mb-3 p-3 bg-red-950/35 border border-red-800/70 rounded-md flex flex-wrap items-center justify-between gap-2 text-xs text-red-100">
+              <span>Restart the Rust process? Active connections drop briefly.</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setConfirmRestart(false)}
+                  className="px-2.5 py-1 bg-zinc-900 border border-zinc-700 rounded text-xs italic text-zinc-200 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRestartRust()}
+                  className="px-2.5 py-1 bg-red-600 hover:bg-red-500 rounded text-xs italic font-semibold text-white cursor-pointer"
+                >
+                  Confirm
+                </button>
               </div>
             </div>
-            <div className="p-2.5 bg-[#0B0F17] border border-slate-800 rounded-lg">
-              <div className="text-slate-400 text-[11px]">PID</div>
-              <div className="text-slate-100">{platformStatus?.rust_pid ?? '—'}</div>
+          )}
+
+          {restartMsg && (
+            <div
+              className={`mb-3 p-2.5 rounded-md border text-xs ${
+                restartMsg.ok
+                  ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-200'
+                  : 'bg-red-950/40 border-red-800/70 text-red-200'
+              }`}
+            >
+              {restartMsg.text}
             </div>
-            <div className="p-2.5 bg-[#0B0F17] border border-slate-800 rounded-lg">
-              <div className="text-slate-400 text-[11px]">Uptime</div>
-              <div className="text-slate-100">{platformStatus?.uptime_secs ?? 0}s</div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3 text-xs font-mono tabular-nums">
+            <div className="p-2.5 bg-[#050507] border border-zinc-800 rounded-md">
+              <div className="text-zinc-500 font-sans italic text-[11px]">Health</div>
+              <div
+                className={
+                  platformStatus?.rust_healthy ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'
+                }
+              >
+                {platformStatus?.rust_healthy ? 'Healthy' : 'Starting'}
+              </div>
+            </div>
+            <div className="p-2.5 bg-[#050507] border border-zinc-800 rounded-md">
+              <div className="text-zinc-500 font-sans italic text-[11px]">PID</div>
+              <div className="text-zinc-100">{platformStatus?.rust_pid ?? '—'}</div>
+            </div>
+            <div className="p-2.5 bg-[#050507] border border-zinc-800 rounded-md">
+              <div className="text-zinc-500 font-sans italic text-[11px]">Uptime</div>
+              <div className="text-zinc-100">{uptimeMinutes}m</div>
+            </div>
+            <div className="p-2.5 bg-[#050507] border border-zinc-800 rounded-md">
+              <div className="text-zinc-500 font-sans italic text-[11px]">Binary</div>
+              <div className="text-zinc-300 truncate" title={platformStatus?.rust_binary ?? ''}>
+                {platformStatus?.rust_binary ?? '—'}
+              </div>
             </div>
           </div>
 
-          <div className="flex-1 bg-[#0B0F17] border border-slate-800 rounded-lg p-3 overflow-y-auto max-h-[260px] min-h-[180px] font-mono text-[11px] text-slate-300 space-y-1">
-            {(platformStatus?.logs ?? []).slice(-35).map((line, i) => (
+          <div className="flex-1 bg-[#050507] border border-zinc-800/90 rounded-md p-3 overflow-y-auto max-h-[280px] min-h-[180px] font-mono text-[11px] text-zinc-300 space-y-1">
+            {(platformStatus?.logs ?? []).slice(-80).map((line, i) => (
               <div key={i} className="break-all">
                 {line}
               </div>
             ))}
+            {(platformStatus?.logs ?? []).length === 0 && (
+              <div className="text-zinc-500 italic">No supervisor logs captured yet.</div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Headless Verification Runner (`zs-server demo`) */}
-      <div className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+      {/* Headless Verification Runner */}
+      <div className="bg-[#0c0c10] border border-zinc-800/90 rounded-lg p-5">
         <div className="flex flex-wrap items-center justify-between gap-4 mb-3">
           <div>
-            <h3 className="text-base font-semibold text-slate-100 flex items-center gap-2">
-              <FlaskConical className="w-4 h-4 text-amber-400" aria-hidden="true" />
-              <span>Headless Gameplay & Permission Verification Suite</span>
+            <h3 className="text-2xl font-bold italic text-zinc-50 flex items-center gap-2">
+              <FlaskConical className="w-4 h-4 text-red-500" aria-hidden="true" />
+              <span>Headless Verification Suite</span>
             </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Executes the compiled Rust <code className="font-mono text-slate-300">zs-server demo</code> binary to verify rank inheritance, synergies, Privilege Firewall isolation, Hive-Mind mutations, and persistence.
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Runs the compiled Rust <code className="font-mono text-zinc-200">zs-server demo</code> binary to verify rank inheritance, synergies, permissions, Hive-Mind mutations, and persistence.
             </p>
           </div>
           <button
             type="button"
             disabled={!token || demoRunning}
             onClick={() => void handleRunDemo()}
-            className="flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-xs rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 px-4 py-2 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white italic font-semibold text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <FlaskConical className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{demoRunning ? 'Running Verification...' : 'Run Verification Demo'}</span>
+            <span>{demoRunning ? 'Running...' : 'Run Verification Demo'}</span>
           </button>
         </div>
-
+        {demoError && (
+          <div className="mb-2 text-xs text-red-300">{demoError}</div>
+        )}
         {demoResult && (
           <div className="mt-3">
-            <div className="flex items-center justify-between text-xs font-mono mb-2">
+            <div className="text-xs font-mono mb-2">
               <span className={demoResult.ok ? 'text-emerald-400' : 'text-red-400'}>
-                {demoResult.ok ? 'VERIFICATION PASSED' : 'VERIFICATION FAILED'} (exit{' '}
-                {demoResult.exit_code})
+                {demoResult.ok ? 'Passed' : 'Failed'} (exit {demoResult.exit_code})
               </span>
             </div>
-            <pre className="p-3 bg-[#0B0F17] border border-slate-800 rounded-lg font-mono text-[11px] text-slate-300 overflow-x-auto max-h-[300px]">
+            <pre className="p-3 bg-[#050507] border border-zinc-800 rounded-md font-mono text-[11px] text-zinc-300 overflow-x-auto max-h-[300px]">
               {demoResult.output}
             </pre>
           </div>
@@ -272,45 +374,45 @@ export function CommandAndVerifyPanel({
       </div>
 
       {/* Persistent Command Audit Table */}
-      <div className="bg-[#111827] border border-slate-800 rounded-xl p-5">
-        <h3 className="text-sm font-semibold text-slate-100 mb-3">
+      <div className="bg-[#0c0c10] border border-zinc-800/90 rounded-lg p-5">
+        <h3 className="text-xl font-bold italic text-zinc-50 mb-3">
           Recent Command Audit Trail
         </h3>
         {!token ? (
-          <div className="text-xs text-slate-400">
+          <div className="text-xs italic text-zinc-400">
             Sign in to view audited administrative commands from the persistent store.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-slate-800 text-slate-400">
-                  <th className="py-2 pr-3">Actor</th>
-                  <th className="py-2 px-3">Command</th>
-                  <th className="py-2 px-3">Result</th>
-                  <th className="py-2 pl-3 text-right">Time</th>
+                <tr className="border-b border-zinc-800 text-zinc-400 italic">
+                  <th className="py-2 pr-3 font-medium">Actor</th>
+                  <th className="py-2 px-3 font-medium">Command</th>
+                  <th className="py-2 px-3 font-medium">Outcome</th>
+                  <th className="py-2 pl-3 text-right font-medium">Time</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70 font-mono text-[11px]">
+              <tbody className="divide-y divide-zinc-900 font-mono text-[11px]">
                 {audits.map((a) => (
-                  <tr key={a.id}>
-                    <td className="py-2 pr-3 text-slate-200">{a.actor_label}</td>
-                    <td className="py-2 px-3 text-slate-300">{a.raw_command}</td>
+                  <tr key={a.id} className="hover:bg-red-950/15 transition-colors">
+                    <td className="py-2 pr-3 text-zinc-200">{a.actor_label}</td>
+                    <td className="py-2 px-3 text-zinc-300">{a.raw_command}</td>
                     <td
                       className={`py-2 px-3 ${
                         a.succeeded ? 'text-emerald-400' : 'text-red-400'
                       }`}
                     >
-                      {a.outcome_summary}
+                      {a.succeeded ? 'OK' : 'FAIL'} — {a.outcome_summary}
                     </td>
-                    <td className="py-2 pl-3 text-right text-slate-500 tabular-nums">
+                    <td className="py-2 pl-3 text-right text-zinc-500 tabular-nums">
                       {new Date(a.created_at).toLocaleTimeString([], { hour12: false })}
                     </td>
                   </tr>
                 ))}
                 {audits.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="py-4 text-center text-slate-500">
+                    <td colSpan={4} className="py-4 text-center text-zinc-500 font-sans italic">
                       No command audit records logged yet.
                     </td>
                   </tr>

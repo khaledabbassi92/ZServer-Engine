@@ -60,7 +60,7 @@ function roleColor(role: ZombieEntityState['role']): string {
     case 'artillery':
       return '#a3e635';
     case 'coordinator':
-      return '#38bdf8';
+      return '#dc2626';
     case 'apex_boss':
       return '#ef4444';
   }
@@ -335,13 +335,13 @@ export function TacticalRadar({
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-      <div className="xl:col-span-8 bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col">
+      <div className="xl:col-span-8 bg-[#0c0c10] border border-zinc-800/90 rounded-xl p-5 flex flex-col">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-100">
+            <h2 className="text-2xl font-bold italic text-zinc-50">
               Live Containment Arena Radar
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-zinc-400 mt-0.5">
               {wsConnected
                 ? 'Click terrain to deploy MoveIntent steps or click an infected contact to fire.'
                 : token
@@ -353,16 +353,16 @@ export function TacticalRadar({
             <span className={wsConnected ? 'text-emerald-400' : 'text-amber-400'}>
               {wsConnected ? 'WS LINKED' : 'SPECTATE'}
             </span>
-            <span className="text-slate-300">
+            <span className="text-zinc-300">
               TICK {activeSnapshot?.tick ?? 0}
             </span>
-            <span className="text-slate-300">
+            <span className="text-zinc-300">
               WAVE {activeSnapshot?.wave_number ?? 0} ({activeSnapshot?.phase ?? 'lobby'})
             </span>
           </div>
         </div>
 
-        <div className="relative bg-[#0B0F17] border border-slate-800 rounded-lg overflow-hidden">
+        <div className="relative bg-[#050507] border border-zinc-800/90 rounded-lg overflow-hidden">
           <svg
             viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
             onClick={handleCanvasClick}
@@ -373,7 +373,7 @@ export function TacticalRadar({
                 <path
                   d="M 37.5 0 L 0 0 0 37.5"
                   fill="none"
-                  stroke="#1e293b"
+                  stroke="#291418"
                   strokeWidth="0.75"
                 />
               </pattern>
@@ -386,7 +386,7 @@ export function TacticalRadar({
               cy={SVG_HALF}
               r={(15 * SVG_HALF) / ARENA_EXTENT}
               fill="none"
-              stroke="#1e293b"
+              stroke="#291418"
               strokeWidth="1"
               strokeDasharray="4 4"
             />
@@ -395,12 +395,12 @@ export function TacticalRadar({
               cy={SVG_HALF}
               r={(30 * SVG_HALF) / ARENA_EXTENT}
               fill="none"
-              stroke="#1e293b"
+              stroke="#291418"
               strokeWidth="1"
               strokeDasharray="4 4"
             />
-            <line x1={SVG_HALF} y1={0} x2={SVG_HALF} y2={SVG_SIZE} stroke="#1e293b" strokeWidth="1" />
-            <line x1={0} y1={SVG_HALF} x2={SVG_SIZE} y2={SVG_HALF} stroke="#1e293b" strokeWidth="1" />
+            <line x1={SVG_HALF} y1={0} x2={SVG_HALF} y2={SVG_SIZE} stroke="#291418" strokeWidth="1" />
+            <line x1={0} y1={SVG_HALF} x2={SVG_SIZE} y2={SVG_HALF} stroke="#291418" strokeWidth="1" />
 
             {/* Weapon range envelope around self */}
             {selfPlayer && activeWeaponDef && (
@@ -434,8 +434,8 @@ export function TacticalRadar({
                   toSvgCoords(moveTarget, radarCenter).y
                 })`}
               >
-                <circle r="7" fill="none" stroke="#10b981" strokeWidth="1.5" strokeDasharray="3 2" />
-                <circle r="2" fill="#10b981" />
+                <circle r="7" fill="none" stroke="#ef4444" strokeWidth="1.5" strokeDasharray="3 2" />
+                <circle r="2" fill="#ef4444" />
               </g>
             )}
 
@@ -466,16 +466,16 @@ export function TacticalRadar({
                     <circle r="13" fill="none" stroke="#f8fafc" strokeWidth="1.2" strokeDasharray="2 2" />
                   )}
                   {z.role === 'apex_boss' ? (
-                    <polygon points="0,-10 10,0 0,10 -10,0" fill={col} stroke="#0B0F17" strokeWidth="1.5" />
+                    <polygon points="0,-10 10,0 0,10 -10,0" fill={col} stroke="#050507" strokeWidth="1.5" />
                   ) : z.role === 'vanguard' ? (
-                    <rect x="-6" y="-6" width="12" height="12" fill={col} stroke="#0B0F17" strokeWidth="1.5" />
+                    <rect x="-6" y="-6" width="12" height="12" fill={col} stroke="#050507" strokeWidth="1.5" />
                   ) : z.role === 'coordinator' ? (
-                    <polygon points="0,-8 8,6 -8,6" fill={col} stroke="#0B0F17" strokeWidth="1.5" />
+                    <polygon points="0,-8 8,6 -8,6" fill={col} stroke="#050507" strokeWidth="1.5" />
                   ) : (
-                    <circle r="5.5" fill={col} stroke={z.rallied ? '#38bdf8' : '#0B0F17'} strokeWidth="1.5" />
+                    <circle r="5.5" fill={col} stroke={z.rallied ? '#dc2626' : '#050507'} strokeWidth="1.5" />
                   )}
                   {/* Mini HP bar */}
-                  <rect x="-10" y="-14" width="20" height="2.5" fill="#1e293b" rx="1" />
+                  <rect x="-10" y="-14" width="20" height="2.5" fill="#291418" rx="1" />
                   <rect x="-10" y="-14" width={20 * hpPct} height="2.5" fill={col} rx="1" />
                   <text
                     y="17"
@@ -507,11 +507,11 @@ export function TacticalRadar({
                   />
                   <circle
                     r="7"
-                    fill={p.alive ? (isSelf ? '#10b981' : '#3b82f6') : '#64748b'}
-                    stroke="#0B0F17"
+                    fill={p.alive ? (isSelf ? '#ef4444' : '#3b82f6') : '#64748b'}
+                    stroke="#050507"
                     strokeWidth="2"
                   />
-                  <rect x="-12" y="-16" width="24" height="3" fill="#1e293b" rx="1" />
+                  <rect x="-12" y="-16" width="24" height="3" fill="#291418" rx="1" />
                   <rect
                     x="-12"
                     y="-16"
@@ -537,7 +537,7 @@ export function TacticalRadar({
         </div>
 
         {/* Weapon & Combat Bar */}
-        <div className="mt-4 pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div className="mt-4 pt-4 border-t border-zinc-800/90 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             {weapons.map((w) => {
               const unlocked = operatorLevel >= w.unlock_level;
@@ -551,10 +551,10 @@ export function TacticalRadar({
                   title={`${w.display_name} — ${w.base_damage} DMG / ${w.max_range}m range (Req LVL ${w.unlock_level})`}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
                     selected
-                      ? 'bg-emerald-600/20 border-emerald-500 text-emerald-300'
+                      ? 'bg-red-600/20 border-red-500 text-red-200'
                       : unlocked
-                        ? 'bg-[#0B0F17] border-slate-800 text-slate-300 hover:border-slate-700'
-                        : 'bg-[#0B0F17] border-slate-800/60 text-slate-600 cursor-not-allowed'
+                        ? 'bg-[#050507] border-zinc-800/90 text-zinc-300 hover:border-zinc-700'
+                        : 'bg-[#050507] border-zinc-800/60 text-zinc-600 cursor-not-allowed'
                   }`}
                 >
                   <span>{w.display_name}</span>
@@ -572,7 +572,7 @@ export function TacticalRadar({
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
               headshotClaim
                 ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
-                : 'bg-[#0B0F17] border-slate-800 text-slate-400'
+                : 'bg-[#050507] border-zinc-800/90 text-zinc-400'
             }`}
           >
             <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
@@ -583,26 +583,26 @@ export function TacticalRadar({
 
       {/* Right Column: Hive-Mind Telemetry, Wave Director & Combat Feed */}
       <div className="xl:col-span-4 flex flex-col gap-6">
-        <div className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+        <div className="bg-[#0c0c10] border border-zinc-800/90 rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+            <h3 className="text-lg font-bold italic text-zinc-50 flex items-center gap-2">
               <Zap className="w-4 h-4 text-amber-400" aria-hidden="true" />
               <span>Hive-Mind Adaptation</span>
             </h3>
-            <span className="text-xs font-mono tabular-nums text-slate-400">
+            <span className="text-xs font-mono tabular-nums text-zinc-400">
               CI {(hive?.camping_index ?? 0).toFixed(2)}
             </span>
           </div>
 
           <div className="space-y-3 text-xs">
             <div>
-              <div className="flex justify-between text-slate-400 mb-1">
+              <div className="flex justify-between text-zinc-400 mb-1">
                 <span>Squad Camping Index</span>
-                <span className="font-mono tabular-nums text-slate-200">
+                <span className="font-mono tabular-nums text-zinc-200">
                   {Math.round((hive?.camping_index ?? 0) * 100)}%
                 </span>
               </div>
-              <div className="h-1.5 bg-[#0B0F17] rounded overflow-hidden">
+              <div className="h-1.5 bg-[#050507] rounded overflow-hidden">
                 <div
                   className="h-full bg-amber-500 transition-all"
                   style={{ width: `${Math.min(100, Math.round((hive?.camping_index ?? 0) * 100))}%` }}
@@ -611,23 +611,23 @@ export function TacticalRadar({
             </div>
 
             <div>
-              <div className="text-slate-400 mb-1.5">Damage Resistance Telemetry</div>
+              <div className="text-zinc-400 mb-1.5">Damage Resistance Telemetry</div>
               {damageEntries.length === 0 ? (
-                <div className="text-slate-500 font-mono">No combat telemetry recorded yet.</div>
+                <div className="text-zinc-500 font-mono">No combat telemetry recorded yet.</div>
               ) : (
                 <div className="space-y-1.5">
                   {damageEntries.map(([dtype, amount]) => {
                     const pct = Math.round((amount / totalDamage) * 100);
                     return (
                       <div key={dtype}>
-                        <div className="flex justify-between font-mono text-[11px] text-slate-300">
+                        <div className="flex justify-between font-mono text-[11px] text-zinc-300">
                           <span className="uppercase">{dtype}</span>
                           <span className="tabular-nums">
                             {Math.round(amount)} ({pct}%)
                           </span>
                         </div>
-                        <div className="h-1 bg-[#0B0F17] rounded overflow-hidden mt-0.5">
-                          <div className="h-full bg-emerald-500" style={{ width: `${pct}%` }} />
+                        <div className="h-1 bg-[#050507] rounded overflow-hidden mt-0.5">
+                          <div className="h-full bg-red-500" style={{ width: `${pct}%` }} />
                         </div>
                       </div>
                     );
@@ -637,9 +637,9 @@ export function TacticalRadar({
             </div>
 
             <div>
-              <div className="text-slate-400 mb-1">Active Hive Mutations</div>
+              <div className="text-zinc-400 mb-1">Active Hive Mutations</div>
               {(activeSnapshot?.active_mutations ?? []).length === 0 ? (
-                <div className="text-slate-500 font-mono">None active on current wave.</div>
+                <div className="text-zinc-500 font-mono">None active on current wave.</div>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
                   {activeSnapshot?.active_mutations.map((m) => (
@@ -657,8 +657,8 @@ export function TacticalRadar({
         </div>
 
         {/* Wave Director Controls */}
-        <div className="bg-[#111827] border border-slate-800 rounded-xl p-5">
-          <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2 mb-3">
+        <div className="bg-[#0c0c10] border border-zinc-800/90 rounded-xl p-5">
+          <h3 className="text-lg font-bold italic text-zinc-50 flex items-center gap-2 mb-3">
             <Radio className="w-4 h-4 text-emerald-400" aria-hidden="true" />
             <span>Wave Director</span>
           </h3>
@@ -669,7 +669,7 @@ export function TacticalRadar({
                 type="button"
                 disabled={directorBusy}
                 onClick={() => void runDirectorCommand('/wave start')}
-                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-slate-950 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap"
+                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white italic text-xs font-semibold rounded-lg transition-colors whitespace-nowrap"
               >
                 <Flame className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Force Next Wave</span>
@@ -678,7 +678,7 @@ export function TacticalRadar({
                 value={difficultyChoice}
                 onChange={(e) => setDifficultyChoice(e.target.value)}
                 aria-label="Difficulty preset"
-                className="px-2.5 py-2 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="px-2.5 py-2 bg-[#050507] border border-zinc-800/90 rounded-lg text-xs text-zinc-200 focus:outline-none focus:ring-2 focus:ring-red-600"
               >
                 <option value="containment">Containment</option>
                 <option value="hazard">Hazard</option>
@@ -689,7 +689,7 @@ export function TacticalRadar({
                 type="button"
                 disabled={directorBusy}
                 onClick={() => void runDirectorCommand(`/difficulty ${difficultyChoice}`)}
-                className="px-3 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
+                className="px-3 py-2 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-50 text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
               >
                 Set
               </button>
@@ -700,7 +700,7 @@ export function TacticalRadar({
                 value={spawnArchetype}
                 onChange={(e) => setSpawnArchetype(e.target.value)}
                 aria-label="Zombie archetype"
-                className="flex-1 px-2.5 py-2 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="flex-1 px-2.5 py-2 bg-[#050507] border border-zinc-800/90 rounded-lg text-xs text-zinc-200 focus:outline-none focus:ring-2 focus:ring-red-600"
               >
                 {(catalog?.zombies ?? []).map((z) => (
                   <option key={z.id} value={z.id}>
@@ -715,13 +715,13 @@ export function TacticalRadar({
                 value={spawnCount}
                 onChange={(e) => setSpawnCount(Number(e.target.value))}
                 aria-label="Spawn count"
-                className="w-16 px-2.5 py-2 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs font-mono tabular-nums text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-16 px-2.5 py-2 bg-[#050507] border border-zinc-800/90 rounded-lg text-xs font-mono tabular-nums text-zinc-200 focus:outline-none focus:ring-2 focus:ring-red-600"
               />
               <button
                 type="button"
                 disabled={directorBusy}
                 onClick={() => void runDirectorCommand(`/zombie spawn ${spawnArchetype} ${spawnCount}`)}
-                className="flex items-center gap-1 px-3 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
+                className="flex items-center gap-1 px-3 py-2 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-50 text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
               >
                 <Skull className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Spawn</span>
@@ -731,10 +731,10 @@ export function TacticalRadar({
         </div>
 
         {/* Live Combat & Event Feed */}
-        <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 flex-1 flex flex-col min-h-[220px]">
+        <div className="bg-[#0c0c10] border border-zinc-800/90 rounded-xl p-5 flex-1 flex flex-col min-h-[220px]">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
-              <Swords className="w-4 h-4 text-slate-300" aria-hidden="true" />
+            <h3 className="text-lg font-bold italic text-zinc-50 flex items-center gap-2">
+              <Swords className="w-4 h-4 text-zinc-300" aria-hidden="true" />
               <span>Tactical Combat Feed</span>
             </h3>
             {selfPlayer && (
@@ -744,9 +744,9 @@ export function TacticalRadar({
               </span>
             )}
           </div>
-          <div className="flex-1 bg-[#0B0F17] border border-slate-800 rounded-lg p-3 overflow-y-auto max-h-[230px] space-y-1.5 font-mono text-[11px]">
+          <div className="flex-1 bg-[#050507] border border-zinc-800/90 rounded-lg p-3 overflow-y-auto max-h-[230px] space-y-1.5 font-mono text-[11px]">
             {logs.length === 0 ? (
-              <div className="text-slate-500 flex items-center gap-1.5">
+              <div className="text-zinc-500 flex items-center gap-1.5">
                 <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Awaiting live WebSocket events and weapon discharges.</span>
               </div>
@@ -762,11 +762,11 @@ export function TacticalRadar({
                         : entry.kind === 'hive'
                           ? 'text-amber-300'
                           : entry.kind === 'announce'
-                            ? 'text-sky-300'
-                            : 'text-slate-300'
+                            ? 'text-red-300'
+                            : 'text-zinc-300'
                   }
                 >
-                  <span className="text-slate-500 mr-2">{entry.ts}</span>
+                  <span className="text-zinc-500 mr-2">{entry.ts}</span>
                   <span>{entry.text}</span>
                 </div>
               ))

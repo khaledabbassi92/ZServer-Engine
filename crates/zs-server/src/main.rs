@@ -3,15 +3,72 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tracing_subscriber::EnvFilter;
-use zs_core::{ContentPack, ServerConfig};
-use zs_network::{build_router, spawn_quic_listener, GameServerHost};
-use zs_persistence::open_store;
+use zs_core::{validate_password_len, AdminConfig, ContentPack, ServerConfig};
+use zs_network::{build_router, spawn_quic_listener, AdminProvisionOutcome, GameServerHost};
+use zs_persistence::{hash_password, open_store};
 
 mod demo;
+
+async fn run_admin_provisioning(host: &GameServerHost) -> anyhow::Result<()> {
+    let admin_config_path = std::env::var("AEGIS_ADMIN_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("config/admin.toml"));
+
+    if !admin_config_path.exists() {
+        tracing::info!(
+            "admin config {} not found; skipping admin.toml provisioning",
+            admin_config_path.display()
+        );
+        return Ok(());
+    }
+
+    let admin_cfg = AdminConfig::load_from_file(&admin_config_path)?;
+    match host.provision_initial_admin_from_config(&admin_cfg).await? {
+        AdminProvisionOutcome::Disabled => {
+            tracing::info!(
+                "admin.toml provisioning disabled in {}",
+                admin_config_path.display()
+            );
+        }
+        AdminProvisionOutcome::AlreadyClaimed => {
+            tracing::info!(
+                "initial OVERSEER already claimed; existing admin account left untouched"
+            );
+        }
+        AdminProvisionOutcome::NoCredentialsConfigured => {
+            tracing::warn!(
+                "no admin password source configured in {}; set AEGIS_ADMIN_PASSWORD or admin.password_hash to provision initial OVERSEER",
+                admin_config_path.display()
+            );
+        }
+        AdminProvisionOutcome::Provisioned {
+            account_id,
+            username,
+        } => {
+            tracing::info!(
+                "provisioned initial OVERSEER `{username}` ({account_id}) from {}",
+                admin_config_path.display()
+            );
+        }
+    }
+    Ok(())
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<ExitCode> {
     let args: Vec<String> = std::env::args().collect();
+
+    if args.get(1).map(String::as_str) == Some("hash-password") {
+        let Some(pw) = args.get(2) else {
+            eprintln!("usage: zs-server hash-password <password>");
+            return Ok(ExitCode::from(2));
+        };
+        validate_password_len(pw)?;
+        let hash = hash_password(pw)?;
+        println!("{hash}");
+        return Ok(ExitCode::SUCCESS);
+    }
+
     if args.get(1).map(String::as_str) == Some("demo") {
         let mut custom_db = None;
         let mut i = 2;
@@ -60,6 +117,7 @@ async fn main() -> anyhow::Result<ExitCode> {
     let store = open_store(&config.database).await?;
     let host = GameServerHost::new(config.clone(), content, store)?;
     host.startup_integrity_check().await?;
+    run_admin_provisioning(&host).await?;
     host.publish_heartbeat().await?;
 
     // Start QUIC multiplayer listener
@@ -71,6 +129,7 @@ async fn main() -> anyhow::Result<ExitCode> {
     let sim_handle = tokio::spawn(async move {
         sim_host.run_simulation_loop().await;
     });
+
     // Supervise the simulation: if it dies (panic) the server must not keep accepting players
     // into a world that no longer advances. Log it and shut down so a supervisor can restart us.
     let supervised_host = host.clone();

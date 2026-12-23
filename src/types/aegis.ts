@@ -307,8 +307,31 @@ export interface PlatformStatusResponse {
   rust_healthy: boolean;
   rust_pid: number | null;
   rust_binary: string;
+  http_bind?: string;
+  quic_bind?: string;
+  admin_config_path?: string;
+  log_dir?: string;
+  http_log_size_bytes?: number;
+  rust_log_size_bytes?: number;
   uptime_secs: number;
+  health?: unknown;
   logs: string[];
+}
+
+export interface PlatformLogsResponse {
+  source: string;
+  log_dir: string;
+  entries: string[];
+  http_size_bytes: number;
+  rust_size_bytes: number;
+  total_http_lines: number;
+  total_rust_lines: number;
+}
+
+export interface VerifyStaffResponse {
+  authorized: boolean;
+  username: string;
+  staff_priority: number;
 }
 
 export interface DemoRunResponse {

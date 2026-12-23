@@ -2,31 +2,29 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Barlow Condensed", "Arial Narrow", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 @layer base {
-  html {
-    font-family: var(--font-sans);
-    background-color: #0b0f17;
-    color: #f1f5f9;
+  html,
+  body {
+    background-color: #050507;
+    color: #e4e4e7;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
   }
 
-  h1, h2, h3, h4 {
+  h1,
+  h2,
+  h3 {
     font-family: var(--font-display);
+    font-style: italic;
+    letter-spacing: 0.02em;
   }
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #27272a #09090b;
 }
