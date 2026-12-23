@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 use zs_core::{
     AccountId, AuthorityTier, EffectiveLoadoutStats, PermissionEffect, BASE_PLAYER_MAX_HP,
-    DEFAULT_STARTING_WEAPON, MAX_RANK_DAMAGE_RESISTANCE, MAX_RANK_HP_BONUS, MAX_RANK_MOVE_SPEED,
+    DEFAULT_STARTING_WEAPON, MAX_RANK_DAMAGE_RESISTANCE, MAX_TOTAL_PLAYER_HP_BONUS,
+    MAX_RANK_MOVE_SPEED,
     MIN_RANK_MOVE_SPEED,
 };
 
@@ -429,8 +430,9 @@ impl RankRegistry {
     }
 
     /// Resolves effective gameplay loadout stats from active PlayerIdentity ranks and unlocked
-    /// synergies using a highest-rank-wins (`max`) policy for numeric stats and a union for
-    /// granted weapons. Staff authority roles are ALWAYS excluded.
+    /// synergies using the strongest rank per configured modifier group for max HP, additive
+    /// unlocked synergy HP, highest-rank-wins for resistance/speed, and a weapon union.
+    /// Staff authority roles are ALWAYS excluded.
     pub fn resolve_gameplay_loadout(
         &self,
         assignments: &[PlayerRankAssignment],
@@ -440,7 +442,9 @@ impl RankRegistry {
         let report = self.resolve_authority(AccountId::nil(), assignments, now, server_id);
         let mut active_player_ids: HashSet<&str> = HashSet::new();
 
-        let mut max_hp_bonus: f32 = 0.0;
+        let mut max_hp_by_group: HashMap<String, f32> = HashMap::new();
+        let mut ungrouped_max_hp_bonus: f32 = 0.0;
+        let mut synergy_max_hp_bonus: f32 = 0.0;
         let mut damage_resistance: f32 = 0.0;
         let mut move_speed_multiplier: f32 = 1.0;
         let mut starting_weapon: Option<(i32, &str, String)> = None;
@@ -462,7 +466,12 @@ impl RankRegistry {
                 continue;
             }
             source_ranks.push(def.id.clone());
-            max_hp_bonus = max_hp_bonus.max(m.max_hp_bonus);
+            if let Some(group) = def.modifier_group.as_deref() {
+                let entry = max_hp_by_group.entry(group.to_string()).or_insert(0.0);
+                *entry = entry.max(m.max_hp_bonus);
+            } else {
+                ungrouped_max_hp_bonus = ungrouped_max_hp_bonus.max(m.max_hp_bonus);
+            }
             damage_resistance = damage_resistance.max(m.damage_resistance);
             move_speed_multiplier = move_speed_multiplier.max(m.move_speed_multiplier);
             for w in &m.granted_weapons {
@@ -494,7 +503,7 @@ impl RankRegistry {
             }
             let m = &syn.modifiers;
             source_ranks.push(syn.id.clone());
-            max_hp_bonus = max_hp_bonus.max(m.max_hp_bonus);
+            synergy_max_hp_bonus += m.max_hp_bonus;
             damage_resistance = damage_resistance.max(m.damage_resistance);
             move_speed_multiplier = move_speed_multiplier.max(m.move_speed_multiplier);
             for w in &m.granted_weapons {
@@ -505,7 +514,9 @@ impl RankRegistry {
             }
         }
 
-        let clamped_bonus = max_hp_bonus.clamp(0.0, MAX_RANK_HP_BONUS);
+        let rank_group_bonus: f32 = max_hp_by_group.values().sum();
+        let total_hp_bonus = rank_group_bonus + ungrouped_max_hp_bonus + synergy_max_hp_bonus;
+        let clamped_bonus = total_hp_bonus.clamp(0.0, MAX_TOTAL_PLAYER_HP_BONUS);
         let clamped_res = damage_resistance.clamp(0.0, MAX_RANK_DAMAGE_RESISTANCE);
         let clamped_speed = move_speed_multiplier.clamp(MIN_RANK_MOVE_SPEED, MAX_RANK_MOVE_SPEED);
         let chosen_weapon = synergy_starting_weapon
