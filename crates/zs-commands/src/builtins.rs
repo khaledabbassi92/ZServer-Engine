@@ -680,7 +680,13 @@ impl CommandHandler for RankCmd {
 
                 {
                     let reg = ctx.ranks.read().await;
-                    reg.check_assignment_eligibility(rank_id, target_stats.level)?;
+                    if caller.source == crate::engine::CommandSource::Console {
+                        if reg.get(rank_id).is_none() {
+                            return Err(CoreError::NotFound(format!("unknown rank `{rank_id}`")));
+                        }
+                    } else {
+                        reg.check_assignment_eligibility(rank_id, target_stats.level)?;
+                    }
                     if let Some(ref assigns) = actor_assigns {
                         let is_api_overseer = caller.source == crate::engine::CommandSource::AdminApi
                             && reg

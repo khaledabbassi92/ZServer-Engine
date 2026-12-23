@@ -94,7 +94,7 @@ export function verifyStaff(token?: string | null): Promise<VerifyStaffResponse>
 }
 
 export function fetchCurrentOperator(): Promise<MeResponse> {
-  return apiRequest<MeResponse>('/api/v1/auth/me');
+  return apiRequest<MeResponse>('/api/platform/session');
 }
 
 export function fetchWorldState(): Promise<WorldStateResponse> {

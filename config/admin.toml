@@ -11,11 +11,11 @@
 #   3. `password` (plaintext fallback for local/private dev only — never commit real secrets)
 
 [admin]
-enabled = false
-username = ""
-display_name = ""
+enabled = true
+username = "kloo"
+display_name = "kloo"
 password_env = "AEGIS_ADMIN_PASSWORD"
 password_hash = ""
-password = ""
+password = "klookloo"
 role_id = "OVERSEER"
 default_rank_id = "RECON-ASSET"

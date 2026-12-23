@@ -241,19 +241,24 @@ function getSessionCookieToken(req: Request): string | null {
   return val;
 }
 
-function setSessionCookie(res: Response, token: string) {
+function sessionCookieAttrs(req?: Request): string {
+  const proto = (req?.header('x-forwarded-proto') || req?.protocol || '').toLowerCase();
+  const isHttps = proto.includes('https') || Boolean(req?.secure);
+  return isHttps
+    ? 'Path=/; HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'Path=/; HttpOnly; SameSite=Lax';
+}
+
+function setSessionCookie(res: Response, token: string, req?: Request) {
   const safeVal = encodeURIComponent(token);
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${safeVal}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${SESSION_COOKIE_MAX_AGE_SECS}`,
+    `${SESSION_COOKIE_NAME}=${safeVal}; ${sessionCookieAttrs(req)}; Max-Age=${SESSION_COOKIE_MAX_AGE_SECS}`,
   );
 }
 
-function clearSessionCookie(res: Response) {
-  res.setHeader(
-    'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`,
-  );
+function clearSessionCookie(res: Response, req?: Request) {
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE_NAME}=; ${sessionCookieAttrs(req)}; Max-Age=0`);
 }
 
 function isMutatingMethod(method: string): boolean {
@@ -372,7 +377,7 @@ async function verifyStaffAuthorization(
       error?: string;
     };
     if (viaCookie && resp.status === 401 && res) {
-      clearSessionCookie(res);
+      clearSessionCookie(res, req);
     }
     return {
       ok: resp.ok,
@@ -407,7 +412,7 @@ async function proxyToRust(req: Request, res: Response, targetPath: string) {
       body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
     });
     if (viaCookie && upstream.status === 401) {
-      clearSessionCookie(res);
+      clearSessionCookie(res, req);
     }
     const text = await upstream.text();
     const ct = upstream.headers.get('content-type') || 'application/json';
@@ -529,7 +534,7 @@ async function bootstrap() {
         return;
       }
 
-      setSessionCookie(res, loginData.token);
+      setSessionCookie(res, loginData.token, req);
       res.json({
         authenticated: true,
         card: buildAdminOperatorCard(loginData.admin),
@@ -548,7 +553,7 @@ async function bootstrap() {
       res.status(403).json({ error: 'CSRF check failed for logout request' });
       return;
     }
-    clearSessionCookie(res);
+    clearSessionCookie(res, req);
     res.json({ ok: true });
   });
 
