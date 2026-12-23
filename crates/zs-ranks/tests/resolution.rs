@@ -202,6 +202,7 @@ fn synthetic_registry() -> RankRegistry {
         inherits_from: inherits.iter().map(|s| s.to_string()).collect(),
         permissions: rules,
         min_level_requirement: None,
+        modifier_group: None,
         modifiers: Default::default(),
         description: String::new(),
     };
