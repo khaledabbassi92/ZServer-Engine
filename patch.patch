@@ -1,0 +1,259 @@
+diff --git a/crates/zs-ranks/src/firewall.rs b/crates/zs-ranks/src/firewall.rs
+index e1f5a27..5f7c530 100644
+--- a/crates/zs-ranks/src/firewall.rs
++++ b/crates/zs-ranks/src/firewall.rs
+@@ -52,6 +52,7 @@ mod tests {
+             color_hex: "#F59E0B".into(),
+             badge: "omega".into(),
+             authority_tier: AuthorityTier::PlayerIdentity,
++            modifier_group: None,
+             priority: 150,
+             inherits_from: vec![],
+             permissions: vec![RankPermissionRule {
+@@ -75,6 +76,7 @@ mod tests {
+             color_hex: "#EF4444".into(),
+             badge: "overseer-eye".into(),
+             authority_tier: AuthorityTier::Staff,
++            modifier_group: None,
+             priority: 1000,
+             inherits_from: vec![],
+             permissions: vec![RankPermissionRule {
+diff --git a/crates/zs-ranks/src/resolution.rs b/crates/zs-ranks/src/resolution.rs
+index 7ce23e2..67b417a 100644
+--- a/crates/zs-ranks/src/resolution.rs
++++ b/crates/zs-ranks/src/resolution.rs
+@@ -430,8 +430,8 @@ impl RankRegistry {
+     }
+ 
+     /// Resolves effective gameplay loadout stats from active PlayerIdentity ranks and unlocked
+-    /// synergies using the strongest rank per configured modifier group for max HP, additive
+-    /// unlocked synergy HP, highest-rank-wins for resistance/speed, and a weapon union.
++    /// synergies using the strongest rank per configured modifier group for max HP, the
++    /// strongest unlocked synergy HP, highest-rank-wins for resistance/speed, and a weapon union.
+     /// Staff authority roles are ALWAYS excluded.
+     pub fn resolve_gameplay_loadout(
+         &self,
+@@ -503,7 +503,7 @@ impl RankRegistry {
+             }
+             let m = &syn.modifiers;
+             source_ranks.push(syn.id.clone());
+-            synergy_max_hp_bonus += m.max_hp_bonus;
++            synergy_max_hp_bonus = synergy_max_hp_bonus.max(m.max_hp_bonus);
+             damage_resistance = damage_resistance.max(m.damage_resistance);
+             move_speed_multiplier = move_speed_multiplier.max(m.move_speed_multiplier);
+             for w in &m.granted_weapons {
+diff --git a/crates/zs-ranks/tests/resolution.rs b/crates/zs-ranks/tests/resolution.rs
+index f4d693f..5b97e27 100644
+--- a/crates/zs-ranks/tests/resolution.rs
++++ b/crates/zs-ranks/tests/resolution.rs
+@@ -381,4 +381,17 @@ fn gameplay_loadout_adds_tactical_support_and_synergy_hp_without_staff_modifiers
+     );
+     assert_eq!(apex.max_hp, 210.0);
+     assert_eq!(apex.starting_weapon, "FRAG_LAUNCHER");
++
++    // Inheriting both synergies only applies the strongest synergy bonus once (100 + 25 + 50 + 60 = 235).
++    let peak = reg.resolve_gameplay_loadout(
++        &[
++            assign("OMEGA-SPONSOR"),
++            assign("BLACKWATCH-APEX"),
++            assign("SECTOR-ZERO-SURVIVOR"),
++        ],
++        now,
++        SERVER,
++    );
++    assert_eq!(peak.max_hp, 235.0);
++    assert_eq!(peak.starting_weapon, "FRAG_LAUNCHER");
+ }
+diff --git a/src/components/pages/SettingsPage.tsx b/src/components/pages/SettingsPage.tsx
+index 5920d59..0e582c3 100644
+--- a/src/components/pages/SettingsPage.tsx
++++ b/src/components/pages/SettingsPage.tsx
+@@ -107,7 +107,7 @@ export function SettingsPage({
+     await runCmd(`/xp multiplier ${num}`);
+   }
+ 
+-  async function handleRestartConfirmed() {
++  async function handleRestart() {
+     setBusy(true);
+     setCmdOutput(null);
+     try {
+@@ -220,7 +220,7 @@ export function SettingsPage({
+             <button
+               type="button"
+               disabled={busy}
+-              onClick={() => void handleRestartConfirmed()}
++              onClick={() => void handleRestart()}
+               className="px-3 py-1.5 bg-red-800 hover:bg-red-700 text-[12px] text-white font-medium rounded-[2px] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+             >
+               Restart Rust
+diff --git a/src/components/ui/ConfirmDialog.tsx b/src/components/ui/ConfirmDialog.tsx
+deleted file mode 100644
+index 5e1952a..0000000
+--- a/src/components/ui/ConfirmDialog.tsx
++++ /dev/null
+@@ -1,165 +0,0 @@
+-import React, { useEffect, useState } from 'react';
+-import { X } from 'lucide-react';
+-
+-interface ConfirmDialogProps {
+-  open: boolean;
+-  title: string;
+-  description: string;
+-  confirmLabel?: string;
+-  destructive?: boolean;
+-  busy?: boolean;
+-  requireReason?: boolean;
+-  reasonLabel?: string;
+-  reasonPlaceholder?: string;
+-  defaultReason?: string;
+-  showDuration?: boolean;
+-  durationLabel?: string;
+-  durationPlaceholder?: string;
+-  defaultDuration?: string;
+-  onCancel: () => void;
+-  onConfirm: (values: { reason: string; duration: string }) => void;
+-}
+-
+-export function ConfirmDialog({
+-  open,
+-  title,
+-  description,
+-  confirmLabel = 'Confirm',
+-  destructive = true,
+-  busy = false,
+-  requireReason = false,
+-  reasonLabel = 'Reason',
+-  reasonPlaceholder = 'Enter reason for audit log...',
+-  defaultReason = '',
+-  showDuration = false,
+-  durationLabel = 'Duration',
+-  durationPlaceholder = 'e.g. 30m, 1h, 7d',
+-  defaultDuration = '1h',
+-  onCancel,
+-  onConfirm,
+-}: ConfirmDialogProps) {
+-  const [reason, setReason] = useState(defaultReason);
+-  const [duration, setDuration] = useState(defaultDuration);
+-  const [localError, setLocalError] = useState<string | null>(null);
+-
+-  useEffect(() => {
+-    if (open) {
+-      setReason(defaultReason);
+-      setDuration(defaultDuration);
+-      setLocalError(null);
+-    }
+-  }, [open, defaultReason, defaultDuration]);
+-
+-  useEffect(() => {
+-    if (!open) return;
+-    function onKeyDown(e: KeyboardEvent) {
+-      if (e.key === 'Escape' && !busy) onCancel();
+-    }
+-    window.addEventListener('keydown', onKeyDown);
+-    return () => window.removeEventListener('keydown', onKeyDown);
+-  }, [open, busy, onCancel]);
+-
+-  if (!open) return null;
+-
+-  function handleSubmit(e: React.FormEvent) {
+-    e.preventDefault();
+-    if (requireReason && !reason.trim()) {
+-      setLocalError('A reason is required for this action.');
+-      return;
+-    }
+-    if (showDuration && !duration.trim()) {
+-      setLocalError('Specify a valid duration (e.g. 30m, 1h, 7d).');
+-      return;
+-    }
+-    setLocalError(null);
+-    onConfirm({ reason: reason.trim(), duration: duration.trim() });
+-  }
+-
+-  return (
+-    <div
+-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+-      role="dialog"
+-      aria-modal="true"
+-      aria-labelledby="confirm-dialog-title"
+-    >
+-      <div className="w-full max-w-md bg-[#121216] border border-[#2d2d36] rounded-[3px] shadow-2xl">
+-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#24242b]">
+-          <h3 id="confirm-dialog-title" className="text-[13px] font-semibold text-zinc-100">
+-            {title}
+-          </h3>
+-          <button
+-            type="button"
+-            disabled={busy}
+-            onClick={onCancel}
+-            aria-label="Close dialog"
+-            className="text-zinc-500 hover:text-zinc-200 cursor-pointer disabled:opacity-50"
+-          >
+-            <X className="w-4 h-4" />
+-          </button>
+-        </div>
+-
+-        <form onSubmit={handleSubmit} className="p-4 flex flex-col gap-3">
+-          <p className="text-[12.5px] text-zinc-400 leading-relaxed">{description}</p>
+-
+-          {showDuration && (
+-            <label className="flex flex-col gap-1 text-[11.5px]">
+-              <span className="text-zinc-300 font-medium">{durationLabel}</span>
+-              <input
+-                type="text"
+-                value={duration}
+-                onChange={(e) => setDuration(e.target.value)}
+-                placeholder={durationPlaceholder}
+-                className="bg-[#0c0c0e] border border-[#2d2d36] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] font-mono text-zinc-100 rounded-[2px]"
+-              />
+-            </label>
+-          )}
+-
+-          {(requireReason || reasonLabel !== '') && defaultReason !== undefined && (requireReason || showDuration || destructive) && (
+-            <label className="flex flex-col gap-1 text-[11.5px]">
+-              <span className="text-zinc-300 font-medium">
+-                {reasonLabel}
+-                {requireReason && <span className="text-red-400 ml-1">*</span>}
+-              </span>
+-              <input
+-                type="text"
+-                value={reason}
+-                onChange={(e) => setReason(e.target.value)}
+-                placeholder={reasonPlaceholder}
+-                autoFocus
+-                className="bg-[#0c0c0e] border border-[#2d2d36] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] text-zinc-100 rounded-[2px]"
+-              />
+-            </label>
+-          )}
+-
+-          {localError && (
+-            <div className="border border-red-900/70 bg-red-950/30 px-2.5 py-1.5 text-[11.5px] text-red-300 rounded-[2px]">
+-              {localError}
+-            </div>
+-          )}
+-
+-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#24242b]">
+-            <button
+-              type="button"
+-              disabled={busy}
+-              onClick={onCancel}
+-              className="px-3 py-1.5 text-[12px] border border-[#2f2f39] bg-[#18181e] hover:border-zinc-500 text-zinc-300 rounded-[2px] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+-            >
+-              Cancel
+-            </button>
+-            <button
+-              type="submit"
+-              disabled={busy}
+-              className={`px-3 py-1.5 text-[12px] font-medium rounded-[2px] cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+-                destructive
+-                  ? 'bg-red-700 hover:bg-red-600 text-white'
+-                  : 'bg-zinc-200 hover:bg-white text-zinc-950'
+-              }`}
+-            >
+-              {busy ? 'Working...' : confirmLabel}
+-            </button>
+-          </div>
+-        </form>
+-      </div>
+-    </div>
+-  );
+-}

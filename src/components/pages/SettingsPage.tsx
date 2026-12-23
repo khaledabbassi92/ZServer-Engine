@@ -107,7 +107,7 @@ export function SettingsPage({
     await runCmd(`/xp multiplier ${num}`);
   }
 
-  async function handleRestartConfirmed() {
+  async function handleRestart() {
     setBusy(true);
     setCmdOutput(null);
     try {
@@ -220,7 +220,7 @@ export function SettingsPage({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleRestartConfirmed()}
+              onClick={() => void handleRestart()}
               className="px-3 py-1.5 bg-red-800 hover:bg-red-700 text-[12px] text-white font-medium rounded-[2px] cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               Restart Rust

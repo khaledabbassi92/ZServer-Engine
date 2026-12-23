@@ -52,6 +52,7 @@ mod tests {
             color_hex: "#F59E0B".into(),
             badge: "omega".into(),
             authority_tier: AuthorityTier::PlayerIdentity,
+            modifier_group: None,
             priority: 150,
             inherits_from: vec![],
             permissions: vec![RankPermissionRule {
@@ -75,6 +76,7 @@ mod tests {
             color_hex: "#EF4444".into(),
             badge: "overseer-eye".into(),
             authority_tier: AuthorityTier::Staff,
+            modifier_group: None,
             priority: 1000,
             inherits_from: vec![],
             permissions: vec![RankPermissionRule {

@@ -381,4 +381,17 @@ fn gameplay_loadout_adds_tactical_support_and_synergy_hp_without_staff_modifiers
     );
     assert_eq!(apex.max_hp, 210.0);
     assert_eq!(apex.starting_weapon, "FRAG_LAUNCHER");
+
+    // Inheriting both synergies only applies the strongest synergy bonus once (100 + 25 + 50 + 60 = 235).
+    let peak = reg.resolve_gameplay_loadout(
+        &[
+            assign("OMEGA-SPONSOR"),
+            assign("BLACKWATCH-APEX"),
+            assign("SECTOR-ZERO-SURVIVOR"),
+        ],
+        now,
+        SERVER,
+    );
+    assert_eq!(peak.max_hp, 235.0);
+    assert_eq!(peak.starting_weapon, "FRAG_LAUNCHER");
 }

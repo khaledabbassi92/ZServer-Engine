@@ -430,8 +430,8 @@ impl RankRegistry {
     }
 
     /// Resolves effective gameplay loadout stats from active PlayerIdentity ranks and unlocked
-    /// synergies using the strongest rank per configured modifier group for max HP, additive
-    /// unlocked synergy HP, highest-rank-wins for resistance/speed, and a weapon union.
+    /// synergies using the strongest rank per configured modifier group for max HP, the
+    /// strongest unlocked synergy HP, highest-rank-wins for resistance/speed, and a weapon union.
     /// Staff authority roles are ALWAYS excluded.
     pub fn resolve_gameplay_loadout(
         &self,
@@ -503,7 +503,7 @@ impl RankRegistry {
             }
             let m = &syn.modifiers;
             source_ranks.push(syn.id.clone());
-            synergy_max_hp_bonus += m.max_hp_bonus;
+            synergy_max_hp_bonus = synergy_max_hp_bonus.max(m.max_hp_bonus);
             damage_resistance = damage_resistance.max(m.damage_resistance);
             move_speed_multiplier = move_speed_multiplier.max(m.move_speed_multiplier);
             for w in &m.granted_weapons {
