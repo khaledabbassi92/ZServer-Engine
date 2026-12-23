@@ -66,6 +66,14 @@ cargo test --workspace
 cargo run -p zs-server
 ```
 
+### Run the Web Console & Rust Server Together (Windows)
+Double-click `start.bat` or run it from a terminal. It checks prerequisites, installs `node_modules` and compiles `zs-server.exe` if needed, starts the web console and supervised Rust server together, and opens `http://127.0.0.1:3000`.
+```bat
+start.bat
+start.bat --release --prod
+start.bat --help
+```
+
 ### Run the Headless Gameplay & Permission Demonstration
 Executes **`OPERATION: LAST CONTAMINATION`** against an isolated temporary SQLite database (auto-cleaned on exit, or pass `--db <path>` to inspect the file afterwards):
 ```bash

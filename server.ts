@@ -3,6 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import dotenv from 'dotenv';
@@ -45,26 +46,40 @@ function pushLog(source: string, chunk: Buffer | string) {
 }
 
 function resolveRustBinary(): { cmd: string; args: string[]; label: string } {
-  const releaseBin = path.resolve(process.cwd(), 'target/release/zs-server');
-  const debugBin = path.resolve(process.cwd(), 'target/debug/zs-server');
+  const exeExt = process.platform === 'win32' ? '.exe' : '';
+  const releaseRel = `target/release/zs-server${exeExt}`;
+  const debugRel = `target/debug/zs-server${exeExt}`;
+  const releaseBin = path.resolve(process.cwd(), releaseRel);
+  const debugBin = path.resolve(process.cwd(), debugRel);
   if (fs.existsSync(releaseBin)) {
-    return { cmd: releaseBin, args: [], label: 'target/release/zs-server' };
+    return { cmd: releaseBin, args: [], label: releaseRel };
   }
   if (fs.existsSync(debugBin)) {
-    return { cmd: debugBin, args: [], label: 'target/debug/zs-server' };
+    return { cmd: debugBin, args: [], label: debugRel };
   }
-  const cargoBin = fs.existsSync('/home/appuser/.cargo/bin/cargo')
-    ? '/home/appuser/.cargo/bin/cargo'
-    : 'cargo';
+  const homeCargo = path.join(os.homedir(), '.cargo', 'bin', `cargo${exeExt}`);
+  const appuserCargo = '/home/appuser/.cargo/bin/cargo';
+  const cargoBin = fs.existsSync(homeCargo)
+    ? homeCargo
+    : fs.existsSync(appuserCargo)
+      ? appuserCargo
+      : 'cargo';
   return { cmd: cargoBin, args: ['run', '-p', 'zs-server', '--'], label: 'cargo run -p zs-server' };
 }
 
 function buildRustEnv(): NodeJS.ProcessEnv {
   const existingPath = process.env.PATH || '';
-  const cargoPath = '/home/appuser/.cargo/bin';
-  const nextPath = existingPath.includes(cargoPath)
-    ? existingPath
-    : `${cargoPath}:${existingPath}`;
+  const extraCargoDirs = [
+    path.join(os.homedir(), '.cargo', 'bin'),
+    ...(process.platform !== 'win32' ? ['/home/appuser/.cargo/bin'] : []),
+  ];
+  const pathParts = existingPath.split(path.delimiter).filter(Boolean);
+  for (const dir of extraCargoDirs) {
+    if (fs.existsSync(dir) && !pathParts.includes(dir)) {
+      pathParts.unshift(dir);
+    }
+  }
+  const nextPath = pathParts.join(path.delimiter);
 
   fs.mkdirSync(path.resolve(process.cwd(), 'data'), { recursive: true });
   return {
