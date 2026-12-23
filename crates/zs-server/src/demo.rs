@@ -314,6 +314,8 @@ pub async fn run_demo(custom_db_path: Option<PathBuf>) -> ExitCode {
                 scope_server_id: None,
             }],
             min_level_requirement: None,
+            modifier_group: None,
+
             modifiers: Default::default(),
             description: "wildcard allow test".into(),
         },
@@ -332,6 +334,8 @@ pub async fn run_demo(custom_db_path: Option<PathBuf>) -> ExitCode {
                 scope_server_id: None,
             }],
             min_level_requirement: None,
+            modifier_group: None,
+
             modifiers: Default::default(),
             description: "exact deny test".into(),
         },
@@ -400,6 +404,8 @@ pub async fn run_demo(custom_db_path: Option<PathBuf>) -> ExitCode {
             scope_server_id: None,
         }],
         min_level_requirement: None,
+        modifier_group: None,
+
         modifiers: Default::default(),
         description: "malicious wildcard test".into(),
     };
