@@ -43,6 +43,8 @@ pub fn register_builtin_commands(engine: &mut CommandEngine) {
     engine.register(Arc::new(ModCmd::new()));
     engine.register(Arc::new(CrateCmd::new()));
     engine.register(Arc::new(EconomyCmd::new()));
+    engine.register(Arc::new(SectorCmd::new()));
+    engine.register(Arc::new(RespawnCmd::new()));
 }
 
 async fn resolve_target_account(
@@ -2155,12 +2157,30 @@ impl CommandHandler for ExtractCmd {
     ) -> CoreResult<CommandOutput> {
         let (actor_id, sector) = require_player_and_sector(caller, ctx).await?;
         let snap = ctx.server.world_snapshot().await;
-        let allowed = sector.zone_kind == ZoneKind::SafeZone
-            || matches!(snap.phase, WavePhase::Lobby | WavePhase::Intermission);
-        if !allowed {
-            return Err(CoreError::Validation(
-                "extract is available in a Safe Zone or during wave intermission".into(),
-            ));
+        if sector.zone_kind != ZoneKind::SafeZone {
+            if snap.open_sector_mode {
+                if sector.extract_require_zone {
+                    let player_pos = snap
+                        .players
+                        .iter()
+                        .find(|p| p.account_id == actor_id)
+                        .map(|p| p.position)
+                        .ok_or_else(|| {
+                            CoreError::Validation("you must be spawned in the sector to extract".into())
+                        })?;
+                    let dist = player_pos.distance_to(&snap.extract_zone);
+                    if dist > snap.extract_radius {
+                        return Err(CoreError::Validation(format!(
+                            "move to the extraction zone ({:.0}, {:.0}) — {:.1}m away (radius {:.0}m)",
+                            snap.extract_zone.x, snap.extract_zone.z, dist, snap.extract_radius
+                        )));
+                    }
+                }
+            } else if !matches!(snap.phase, WavePhase::Lobby | WavePhase::Intermission) {
+                return Err(CoreError::Validation(
+                    "extract is available in a Safe Zone or during wave intermission".into(),
+                ));
+            }
         }
         let out = ctx
             .store
@@ -3244,6 +3264,201 @@ impl CommandHandler for EconomyCmd {
     }
 }
 
+// --- /sector ---
+struct SectorCmd {
+    spec: CommandSpec,
+}
+impl SectorCmd {
+    fn new() -> Self {
+        Self {
+            spec: CommandSpec {
+                name: "sector".into(),
+                aliases: vec!["sec".into(), "sectors".into()],
+                category: CommandCategory::Gameplay,
+                permission: None,
+                usage: "/sector [list | info [id] | set <preset_id>]".into(),
+                description: "Browse open sectors, inspect risk/loot rules, or switch the active sector preset (staff).".into(),
+                cooldown_secs: 1,
+                requires_confirm: false,
+            },
+        }
+    }
+}
+#[async_trait]
+impl CommandHandler for SectorCmd {
+    fn spec(&self) -> &CommandSpec {
+        &self.spec
+    }
+    async fn execute(
+        &self,
+        caller: &CommandCaller,
+        parsed: &ParsedCommand,
+        ctx: &CommandContext,
+    ) -> CoreResult<CommandOutput> {
+        let sub = parsed
+            .args
+            .first()
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_else(|| "list".into());
+        let sector_cfg = ctx.server.sector_config().await;
+        let sectors = ctx.server.list_sectors().await;
+
+        match sub.as_str() {
+            "list" => {
+                if sectors.is_empty() {
+                    return Ok(CommandOutput::ok(vec![format!(
+                        "Active sector: {} (tier {}, {:?}, {:.2}x loot). No presets loaded from sectors.toml.",
+                        ctx.server.server_id(),
+                        sector_cfg.sector_tier,
+                        sector_cfg.zone_kind,
+                        sector_cfg.loot_multiplier
+                    )]));
+                }
+                let owned_items = match caller.account_id {
+                    Some(id) => ctx.store.list_items(id, None).await.unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                let mut lines = vec![format!(
+                    "Open Sectors (active preset: {}):",
+                    sector_cfg
+                        .sector_preset_id
+                        .as_deref()
+                        .unwrap_or(ctx.server.server_id())
+                )];
+                for s in &sectors {
+                    let is_current = sector_cfg.sector_preset_id.as_deref() == Some(s.id.as_str());
+                    let cur_tag = if is_current { " [CURRENT]" } else { "" };
+                    let loss_pct = s
+                        .death_carried_loss_pct
+                        .unwrap_or(sector_cfg.death_carried_loss_pct);
+                    let key_note = match &s.entry_key_item_id {
+                        Some(k) => {
+                            let has = owned_items.iter().any(|i| i.item_id == *k && i.quantity > 0);
+                            if has || caller.source == crate::engine::CommandSource::Console {
+                                format!(" | key: {k} [OK]")
+                            } else {
+                                format!(" | key: {k} [LOCKED]")
+                            }
+                        }
+                        None => String::new(),
+                    };
+                    lines.push(format!(
+                        "  {} (T{}, {:?}) — {:.2}x loot, {:.0}% carried loss{}{}",
+                        s.id,
+                        s.tier,
+                        s.zone_kind,
+                        s.loot_multiplier,
+                        loss_pct * 100.0,
+                        key_note,
+                        cur_tag
+                    ));
+                }
+                Ok(CommandOutput::ok(lines))
+            }
+            "info" => {
+                let target_id = parsed
+                    .args
+                    .get(1)
+                    .map(String::as_str)
+                    .or(sector_cfg.sector_preset_id.as_deref());
+                let Some(def) = target_id.and_then(|id| sectors.iter().find(|s| s.id == id)) else {
+                    return Ok(CommandOutput::ok(vec![
+                        format!("Sector: {} ({:?}, Tier {})", ctx.server.server_id(), sector_cfg.zone_kind, sector_cfg.sector_tier),
+                        format!("  Loop Mode: {:?} | Loot: {:.2}x | Drop Chance: {:.0}%", sector_cfg.loop_mode, sector_cfg.loot_multiplier, sector_cfg.loot_drop_chance * 100.0),
+                        format!("  Death Loss: {:.0}% carried, {:.0}% bag (Banked cash: 0% lost)", sector_cfg.death_carried_loss_pct * 100.0, sector_cfg.death_bag_loss_pct * 100.0),
+                        format!("  Extract: ({:.0}, {:.0}) radius {:.0}m (require zone: {})", sector_cfg.extract_zone_x, sector_cfg.extract_zone_z, sector_cfg.extract_radius, sector_cfg.extract_require_zone),
+                    ]));
+                };
+                let carried_loss = def
+                    .death_carried_loss_pct
+                    .unwrap_or(sector_cfg.death_carried_loss_pct);
+                let bag_loss = def
+                    .death_bag_loss_pct
+                    .unwrap_or(sector_cfg.death_bag_loss_pct);
+                Ok(CommandOutput::ok(vec![
+                    format!("{} ({})", def.display_name, def.id),
+                    format!("  {}", def.description),
+                    format!("  Zone: {:?} | Tier: {} | Loot: {:.2}x ({:.0}% drop)", def.zone_kind, def.tier, def.loot_multiplier, def.loot_drop_chance * 100.0),
+                    format!("  Death Loss: {:.0}% carried, {:.0}% bag (Banked cash: 0% lost)", carried_loss * 100.0, bag_loss * 100.0),
+                    format!("  Entry Keycard: {}", def.entry_key_item_id.as_deref().unwrap_or("none")),
+                ]))
+            }
+            "set" | "switch" => {
+                if caller.source != crate::engine::CommandSource::Console {
+                    let actor_id = caller
+                        .account_id
+                        .ok_or_else(|| CoreError::Forbidden("server.config".into()))?;
+                    let assigns = ctx.store.list_player_ranks(actor_id).await?;
+                    let reg = ctx.ranks.read().await;
+                    if !reg.has_permission(
+                        &assigns,
+                        "server.config",
+                        chrono::Utc::now(),
+                        ctx.server.server_id(),
+                    ) {
+                        return Err(CoreError::Forbidden("server.config".into()));
+                    }
+                }
+                let preset_id = parsed
+                    .args
+                    .get(1)
+                    .ok_or_else(|| CoreError::Validation("usage: /sector set <preset_id>".into()))?;
+                let summary = ctx.server.switch_sector_preset(preset_id).await?;
+                Ok(CommandOutput::ok(vec![summary]))
+            }
+            _ => Err(CoreError::Validation(self.spec.usage.clone())),
+        }
+    }
+}
+
+// --- /respawn ---
+struct RespawnCmd {
+    spec: CommandSpec,
+}
+impl RespawnCmd {
+    fn new() -> Self {
+        Self {
+            spec: CommandSpec {
+                name: "respawn".into(),
+                aliases: vec![],
+                category: CommandCategory::Gameplay,
+                permission: None,
+                usage: "/respawn".into(),
+                description: "Respawn at the sector entry point if downed.".into(),
+                cooldown_secs: 5,
+                requires_confirm: false,
+            },
+        }
+    }
+}
+#[async_trait]
+impl CommandHandler for RespawnCmd {
+    fn spec(&self) -> &CommandSpec {
+        &self.spec
+    }
+    async fn execute(
+        &self,
+        caller: &CommandCaller,
+        _parsed: &ParsedCommand,
+        ctx: &CommandContext,
+    ) -> CoreResult<CommandOutput> {
+        let actor_id = caller
+            .account_id
+            .ok_or_else(|| CoreError::Validation("console cannot respawn".into()))?;
+        let snap = ctx.server.world_snapshot().await;
+        if let Some(p) = snap.players.iter().find(|p| p.account_id == actor_id) {
+            if p.alive {
+                return Ok(CommandOutput::ok(vec!["You are already alive.".into()]));
+            }
+        }
+        if ctx.server.revive_player(actor_id).await {
+            Ok(CommandOutput::ok(vec!["Respawned at sector entry with full HP.".into()]))
+        } else {
+            Err(CoreError::Validation("you are not currently spawned in this sector".into()))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3303,6 +3518,10 @@ mod tests {
                 sector_tier: 1,
                 loot_multiplier: 1.0,
                 supply_crates: vec![],
+                open_sector_mode: true,
+                threat_level: 1,
+                extract_zone: zs_core::Vec3::new(22.0, 0.0, -22.0),
+                extract_radius: 8.0,
             }
         }
         async fn reload_content(&self) -> CoreResult<String> {

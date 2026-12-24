@@ -55,4 +55,15 @@ pub trait ServerControlBridge: Send + Sync {
     async fn list_supply_crates(&self) -> Vec<zs_zombie::SupplyCrateState> {
         Vec::new()
     }
+    async fn list_sectors(&self) -> Vec<zs_core::SectorDefinition> {
+        Vec::new()
+    }
+    async fn switch_sector_preset(&self, _preset_id: &str) -> CoreResult<String> {
+        Err(zs_core::CoreError::Validation(
+            "sector switching unavailable on this bridge".into(),
+        ))
+    }
+    async fn revive_player(&self, _account_id: AccountId) -> bool {
+        false
+    }
 }

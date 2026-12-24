@@ -6,8 +6,8 @@ pub mod types;
 
 pub use config::{
     AdminAccountConfig, AdminConfig, DatabaseBackend, DatabaseConfig, DeathPenaltyMode,
-    DifficultyPreset, GameMode, GameplayConfig, NetworkConfig, SectorConfig, ServerConfig,
-    ZoneKind,
+    DifficultyPreset, GameMode, GameplayConfig, NetworkConfig, SectorConfig, SectorLoopMode,
+    ServerConfig, ZoneKind,
 };
 pub use content::{
     ContentPack, EffectiveLoadoutStats, ItemCategory, ItemDefinition, ItemModifiers,

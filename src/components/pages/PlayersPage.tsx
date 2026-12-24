@@ -79,6 +79,10 @@ export function PlayersPage({
   const [xpAmount, setXpAmount] = useState('250');
   const [targetLevel, setTargetLevel] = useState('5');
 
+  // Economy quick controls
+  const [cashAmount, setCashAmount] = useState('250');
+  const [cashBucket, setCashBucket] = useState<'banked' | 'carried'>('banked');
+
   const onlineMap = useMemo(() => {
     const map = new Map<string, PlayerEntityState>();
     for (const p of world?.snapshot.players ?? []) {
@@ -454,6 +458,27 @@ export function PlayersPage({
                 ))}
               </div>
 
+              <div className="grid grid-cols-3 gap-2 text-[11.5px]">
+                <div className="border border-emerald-900/50 bg-[#0d1411] px-2.5 py-1.5">
+                  <div className="text-[10px] text-emerald-400/90">Banked (Safe)</div>
+                  <div className="font-mono tabular-nums text-emerald-300 font-medium">
+                    ${(selectedPlayer.wallet?.banked_cash ?? 0).toLocaleString()}
+                  </div>
+                </div>
+                <div className="border border-amber-900/50 bg-[#15110c] px-2.5 py-1.5">
+                  <div className="text-[10px] text-amber-400/90">Carried (Risk)</div>
+                  <div className="font-mono tabular-nums text-amber-300 font-medium">
+                    ${(selectedPlayer.wallet?.carried_cash ?? 0).toLocaleString()}
+                  </div>
+                </div>
+                <div className="border border-[#222229] bg-[#0e0e12] px-2.5 py-1.5">
+                  <div className="text-[10px] text-zinc-500">Stash Slots</div>
+                  <div className="font-mono tabular-nums text-zinc-200 font-medium">
+                    {selectedPlayer.wallet?.stash_slots ?? 32}
+                  </div>
+                </div>
+              </div>
+
               {selectedOnline && (
                 <div className="text-[11.5px] font-mono text-zinc-400 flex flex-wrap gap-x-4 gap-y-1">
                   <span>
@@ -790,6 +815,52 @@ export function PlayersPage({
                     Set Lvl
                   </button>
                 </div>
+              </div>
+            </div>
+
+            {/* Economy control */}
+            <div className="p-4 flex flex-col gap-2">
+              <div className="text-[11.5px] font-semibold text-zinc-300">Economy</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  value={cashAmount}
+                  onChange={(e) => setCashAmount(e.target.value)}
+                  className="bg-[#0c0c0e] border border-[#2a2a33] px-2 py-1 text-[11.5px] font-mono text-zinc-100 rounded-[2px]"
+                />
+                <select
+                  value={cashBucket}
+                  onChange={(e) => setCashBucket(e.target.value === 'carried' ? 'carried' : 'banked')}
+                  className="bg-[#0c0c0e] border border-[#2a2a33] px-2 py-1 text-[11.5px] font-mono text-zinc-100 rounded-[2px]"
+                >
+                  <option value="banked">banked (safe)</option>
+                  <option value="carried">carried (at risk)</option>
+                </select>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  disabled={cmdBusy}
+                  onClick={() => {
+                    const amt = Math.max(1, Math.floor(Number(cashAmount) || 0));
+                    void runCmd(`/economy give ${selectedPlayer.card.username} ${amt} ${cashBucket}`);
+                  }}
+                  className="px-2.5 py-1 border border-emerald-900/70 bg-[#101914] hover:border-emerald-600 text-[11px] text-emerald-300 rounded-[2px] cursor-pointer disabled:opacity-50"
+                >
+                  + Cash
+                </button>
+                <button
+                  type="button"
+                  disabled={cmdBusy}
+                  onClick={() => {
+                    const amt = Math.max(1, Math.floor(Number(cashAmount) || 0));
+                    void runCmd(`/economy give ${selectedPlayer.card.username} -${amt} ${cashBucket}`);
+                  }}
+                  className="px-2.5 py-1 border border-amber-900/70 bg-[#19140f] hover:border-amber-600 text-[11px] text-amber-300 rounded-[2px] cursor-pointer disabled:opacity-50"
+                >
+                  - Cash
+                </button>
               </div>
             </div>
 

@@ -96,6 +96,10 @@ export interface SectorDefinition {
   loot_multiplier: number;
   loot_drop_chance: number;
   entry_key_item_id: string | null;
+  death_carried_loss_pct?: number | null;
+  death_bag_loss_pct?: number | null;
+  target_active_zombies?: number | null;
+  description?: string;
 }
 
 export interface SectorConfigSummary {
@@ -107,6 +111,12 @@ export interface SectorConfigSummary {
   loot_multiplier: number;
   loot_drop_chance: number;
   death_penalty_mode: string;
+  death_carried_loss_pct?: number;
+  death_bag_loss_pct?: number;
+  base_bag_slots?: number;
+  base_stash_slots?: number;
+  repair_cost_per_point?: number;
+  market_fee_pct?: number;
   entry_key_item_id: string | null;
   supply_crates_enabled: boolean;
   allow_trade: boolean;
@@ -114,6 +124,20 @@ export interface SectorConfigSummary {
   max_weapon_mods: number;
   bio_fog_dps: number;
   bio_filter_duration_secs: number;
+  loop_mode?: 'open_sector' | 'waves';
+  open_sector_target_zombies?: number;
+  extract_require_zone?: boolean;
+  extract_zone_x?: number;
+  extract_zone_z?: number;
+  extract_radius?: number;
+}
+
+export interface PlayerWalletSummary {
+  account_id: string;
+  banked_cash: number;
+  carried_cash: number;
+  stash_slots: number;
+  updated_at: string;
 }
 
 export interface SupplyCrateState {
@@ -148,6 +172,7 @@ export interface AdminEconomyResponse {
   overview: EconomyOverview;
   open_listings: MarketListing[];
   sector: SectorConfigSummary;
+  sectors?: SectorDefinition[];
 }
 
 export interface CatalogResponse {
@@ -215,6 +240,10 @@ export interface WorldSnapshot {
   sector_tier?: number;
   loot_multiplier?: number;
   supply_crates?: SupplyCrateState[];
+  open_sector_mode?: boolean;
+  threat_level?: number;
+  extract_zone?: Vec3;
+  extract_radius?: number;
 }
 
 export interface WorldStateResponse {
@@ -312,6 +341,7 @@ export interface AdminPlayerRow {
   card: PlayerCard;
   assignments: PlayerRankAssignment[];
   punishments: PunishmentRecord[];
+  wallet?: PlayerWalletSummary | null;
   last_seen_at: string;
   created_at: string;
 }

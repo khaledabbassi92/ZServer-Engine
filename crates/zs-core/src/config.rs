@@ -5,9 +5,18 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GameMode {
+    OpenSector,
     OutbreakSurvival,
     SectorDefense,
     BlackoutExtraction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SectorLoopMode {
+    #[default]
+    OpenSector,
+    Waves,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +157,27 @@ fn default_supply_crate_cash_max() -> i64 {
 fn default_max_weapon_mods() -> usize {
     3
 }
+fn default_loop_mode() -> SectorLoopMode {
+    SectorLoopMode::OpenSector
+}
+fn default_open_sector_target_zombies() -> usize {
+    10
+}
+fn default_open_sector_respawn_interval_secs() -> u32 {
+    6
+}
+fn default_open_sector_surge_interval_secs() -> u32 {
+    120
+}
+fn default_extract_zone_x() -> f32 {
+    22.0
+}
+fn default_extract_zone_z() -> f32 {
+    -22.0
+}
+fn default_extract_radius() -> f32 {
+    8.0
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SectorConfig {
@@ -211,6 +241,29 @@ pub struct SectorConfig {
     pub supply_crate_cash_max: i64,
     #[serde(default = "default_max_weapon_mods")]
     pub max_weapon_mods: usize,
+    /// Primary gameplay loop: `open_sector` (continuous roaming, crates, threats, extraction)
+    /// or `waves` (classic wave survival).
+    #[serde(default = "default_loop_mode")]
+    pub loop_mode: SectorLoopMode,
+    /// Base active infected kept roaming per open sector (scales with players and tier).
+    #[serde(default = "default_open_sector_target_zombies")]
+    pub open_sector_target_zombies: usize,
+    /// Seconds between roaming patrol replenishment checks in open-sector mode.
+    #[serde(default = "default_open_sector_respawn_interval_secs")]
+    pub open_sector_respawn_interval_secs: u32,
+    /// Seconds between escalating threat surges / boss spawns in open-sector mode.
+    #[serde(default = "default_open_sector_surge_interval_secs")]
+    pub open_sector_surge_interval_secs: u32,
+    /// When true, `/extract` in a quarantine sector requires standing inside `extract_radius`
+    /// of `(extract_zone_x, extract_zone_z)`. When false, players can extract anywhere safe.
+    #[serde(default)]
+    pub extract_require_zone: bool,
+    #[serde(default = "default_extract_zone_x")]
+    pub extract_zone_x: f32,
+    #[serde(default = "default_extract_zone_z")]
+    pub extract_zone_z: f32,
+    #[serde(default = "default_extract_radius")]
+    pub extract_radius: f32,
 }
 
 impl Default for SectorConfig {
@@ -244,6 +297,14 @@ impl Default for SectorConfig {
             supply_crate_cash_min: 40,
             supply_crate_cash_max: 140,
             max_weapon_mods: 3,
+            loop_mode: SectorLoopMode::OpenSector,
+            open_sector_target_zombies: 10,
+            open_sector_respawn_interval_secs: 6,
+            open_sector_surge_interval_secs: 120,
+            extract_require_zone: false,
+            extract_zone_x: 22.0,
+            extract_zone_z: -22.0,
+            extract_radius: 8.0,
         }
     }
 }
@@ -340,7 +401,7 @@ impl Default for ServerConfig {
             server_id: "sector-01-alpha".to_string(),
             display_name: "SECTOR-01 // CONTAINMENT ALPHA".to_string(),
             region: "eu-west".to_string(),
-            mode: GameMode::OutbreakSurvival,
+            mode: GameMode::OpenSector,
             map_name: "quarantine_yard_04".to_string(),
             max_players: 32,
             tick_rate_hz: 20,
@@ -430,6 +491,16 @@ impl ServerConfig {
         if !(0.0..=0.5).contains(&self.sector.market_fee_pct) {
             return Err(CoreError::Config(
                 "sector.market_fee_pct must be between 0.0 and 0.5".into(),
+            ));
+        }
+        if !self.sector.extract_radius.is_finite() || self.sector.extract_radius <= 0.0 {
+            return Err(CoreError::Config(
+                "sector.extract_radius must be greater than 0".into(),
+            ));
+        }
+        if self.sector.open_sector_target_zombies == 0 {
+            return Err(CoreError::Config(
+                "sector.open_sector_target_zombies must be at least 1".into(),
             ));
         }
         Ok(())

@@ -72,8 +72,30 @@ export function EconomyPage({ onRefresh }: EconomyPageProps) {
     }
   }
 
+  async function handleSwitchSector(presetId: string) {
+    setNotice(null);
+    setBusy(true);
+    try {
+      const res = await dispatchServerCommand(`/sector set ${presetId}`);
+      setNotice({
+        tone: res.ok ? 'ok' : 'error',
+        text: res.lines.join(' ') || (res.ok ? `Switched to ${presetId}.` : 'Failed to switch sector.'),
+      });
+      await loadEconomy();
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Failed to switch sector.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const ov = data?.overview;
   const sector = data?.sector;
+  const sectors = data?.sectors ?? [];
   const listings = data?.open_listings ?? [];
 
   return (
@@ -106,9 +128,9 @@ export function EconomyPage({ onRefresh }: EconomyPageProps) {
             </div>
           </div>
           <div className="px-3.5 py-2.5">
-            <div className="text-[10.5px] text-zinc-500">Death Mode</div>
+            <div className="text-[10.5px] text-zinc-500">Death Loss (Bank Safe)</div>
             <div className="text-[12px] font-mono text-zinc-200 mt-0.5 truncate">
-              {sector.death_penalty_mode.replace(/_/g, ' ')}
+              {Math.round((sector.death_carried_loss_pct ?? 0.4) * 100)}% cash / {Math.round((sector.death_bag_loss_pct ?? 0.35) * 100)}% bag
             </div>
           </div>
           <div className="px-3.5 py-2.5">
@@ -165,6 +187,80 @@ export function EconomyPage({ onRefresh }: EconomyPageProps) {
           </div>
         </div>
       </div>
+
+      {/* Open Sectors directory & live switcher */}
+      {sectors.length > 0 && (
+        <section className="border border-[#24242b] bg-[#121216]">
+          <div className="px-3.5 py-2.5 border-b border-[#24242b] flex items-center justify-between gap-2">
+            <h2 className="text-[12px] font-semibold text-zinc-200">
+              Open Sectors ({sectors.length})
+            </h2>
+            <span className="text-[11px] font-mono text-zinc-500">
+              Loop: {sector?.loop_mode === 'waves' ? 'Waves (legacy)' : 'Open Sector (active)'}
+              {sector?.market_fee_pct !== undefined ? ` · Market Fee: ${Math.round(sector.market_fee_pct * 100)}%` : ''}
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-[12px]">
+              <thead className="bg-[#0e0e12] border-b border-[#24242b] text-[10.5px] text-zinc-500">
+                <tr>
+                  <th className="px-3.5 py-2 font-medium">Sector Preset</th>
+                  <th className="px-3 py-2 font-medium">Zone</th>
+                  <th className="px-3 py-2 font-medium text-right">Tier</th>
+                  <th className="px-3 py-2 font-medium text-right">Loot</th>
+                  <th className="px-3 py-2 font-medium text-right">Death Loss</th>
+                  <th className="px-3 py-2 font-medium">Entry Key</th>
+                  <th className="px-3.5 py-2 font-medium text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1d1d23]">
+                {sectors.map((s) => {
+                  const isActive = sector?.sector_preset_id === s.id;
+                  return (
+                    <tr key={s.id} className="hover:bg-[#17171d]">
+                      <td className="px-3.5 py-2">
+                        <div className="font-mono text-[11.5px] text-zinc-200">{s.id}</div>
+                        <div className="text-[10.5px] text-zinc-500 truncate max-w-[260px]">
+                          {s.display_name}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[11px] text-zinc-300">
+                        {s.zone_kind === 'safe_zone' ? 'Safe Zone' : 'Quarantine'}
+                      </td>
+                      <td className="px-3 py-2 font-mono tabular-nums text-right text-zinc-300">
+                        T{s.tier}
+                      </td>
+                      <td className="px-3 py-2 font-mono tabular-nums text-right text-emerald-400">
+                        {s.loot_multiplier.toFixed(2)}x
+                      </td>
+                      <td className="px-3 py-2 font-mono tabular-nums text-right text-amber-400">
+                        {Math.round((s.death_carried_loss_pct ?? sector?.death_carried_loss_pct ?? 0.4) * 100)}%
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[11px] text-zinc-400">
+                        {s.entry_key_item_id ?? 'None'}
+                      </td>
+                      <td className="px-3.5 py-2 text-right">
+                        {isActive ? (
+                          <span className="text-[10.5px] font-mono text-emerald-400">ACTIVE</span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleSwitchSector(s.id)}
+                            className="px-2.5 py-1 border border-[#32323c] bg-[#18181e] hover:border-red-600 text-[11px] text-zinc-200 rounded-[2px] cursor-pointer disabled:opacity-50"
+                          >
+                            Switch
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Main two-column area */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">

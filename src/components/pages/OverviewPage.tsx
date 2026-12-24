@@ -68,10 +68,20 @@ export function OverviewPage({
         ['Display Name', world.display_name],
         ['Region / Mode', `${world.region} / ${world.mode}`],
         ['Map', world.map_name],
-        ['Wave', `#${world.snapshot.wave_number}`],
-        ['Phase', world.snapshot.phase.replace('_', ' ')],
+        [
+          world.snapshot.open_sector_mode ? 'Threat Level' : 'Wave',
+          world.snapshot.open_sector_mode
+            ? `Level ${world.snapshot.threat_level ?? Math.max(1, world.snapshot.wave_number)}`
+            : `#${world.snapshot.wave_number}`,
+        ],
+        [
+          'Loop Mode',
+          world.snapshot.open_sector_mode
+            ? 'Open Sector'
+            : world.snapshot.phase.replace('_', ' '),
+        ],
         ['Difficulty', world.snapshot.difficulty.replace('_', ' ')],
-        ['Alive Zombies', String(world.snapshot.alive_zombies)],
+        ['Active Infected', String(world.snapshot.alive_zombies)],
         ['Pending Spawns', String(world.snapshot.pending_spawns)],
         ['XP Multiplier', `${world.global_xp_multiplier}x`],
         ...(world.sector
@@ -81,7 +91,17 @@ export function OverviewPage({
                 `${world.sector.safe_zone ? 'Safe Zone' : 'Quarantine'} (T${world.sector.sector_tier})`,
               ],
               ['Loot Multiplier', `${world.sector.loot_multiplier.toFixed(2)}x`],
+              [
+                'Death Loss (Carried / Bag)',
+                `${Math.round((world.sector.death_carried_loss_pct ?? 0.4) * 100)}% / ${Math.round((world.sector.death_bag_loss_pct ?? 0.35) * 100)}%`,
+              ],
               ['Supply Crates', String(world.snapshot.supply_crates?.length ?? 0)],
+              [
+                'Extract Zone',
+                world.snapshot.extract_zone
+                  ? `(${Math.round(world.snapshot.extract_zone.x)}, ${Math.round(world.snapshot.extract_zone.z)}) r=${Math.round(world.snapshot.extract_radius ?? 8)}m`
+                  : 'Anywhere',
+              ],
             ] as [string, string][])
           : []),
       ]

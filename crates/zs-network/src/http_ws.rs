@@ -266,6 +266,12 @@ fn sector_json(sector: &zs_core::SectorConfig) -> serde_json::Value {
         "loot_multiplier": sector.loot_multiplier,
         "loot_drop_chance": sector.loot_drop_chance,
         "death_penalty_mode": sector.death_penalty_mode,
+        "death_carried_loss_pct": sector.death_carried_loss_pct,
+        "death_bag_loss_pct": sector.death_bag_loss_pct,
+        "base_bag_slots": sector.base_bag_slots,
+        "base_stash_slots": sector.base_stash_slots,
+        "repair_cost_per_point": sector.repair_cost_per_point,
+        "market_fee_pct": sector.market_fee_pct,
         "entry_key_item_id": sector.entry_key_item_id,
         "supply_crates_enabled": sector.supply_crates_enabled,
         "allow_trade": sector.allow_trade,
@@ -273,6 +279,12 @@ fn sector_json(sector: &zs_core::SectorConfig) -> serde_json::Value {
         "max_weapon_mods": sector.max_weapon_mods,
         "bio_fog_dps": sector.bio_fog_dps,
         "bio_filter_duration_secs": sector.bio_filter_duration_secs,
+        "loop_mode": sector.loop_mode,
+        "open_sector_target_zombies": sector.open_sector_target_zombies,
+        "extract_require_zone": sector.extract_require_zone,
+        "extract_zone_x": sector.extract_zone_x,
+        "extract_zone_z": sector.extract_zone_z,
+        "extract_radius": sector.extract_radius,
     })
 }
 
@@ -516,10 +528,21 @@ async fn admin_overview_handler(
                 .list_player_ranks(acct.id)
                 .await
                 .unwrap_or_default();
+            let sector_cfg = host.config.read().await.sector.clone();
+            let wallet = host
+                .store
+                .get_wallet(
+                    acct.id,
+                    sector_cfg.base_stash_slots,
+                    sector_cfg.starting_banked_cash,
+                )
+                .await
+                .ok();
             players.push(serde_json::json!({
                 "card": card,
                 "assignments": assignments,
                 "punishments": punishments,
+                "wallet": wallet,
                 "last_seen_at": acct.last_seen_at,
                 "created_at": acct.created_at,
             }));
@@ -720,10 +743,13 @@ async fn admin_economy_handler(
         .await
         .unwrap_or_default();
     let sector = host.config.read().await.sector.clone();
+    let mut sectors: Vec<_> = host.content.read().await.sectors.values().cloned().collect();
+    sectors.sort_by(|a, b| a.tier.cmp(&b.tier).then(a.id.cmp(&b.id)));
     Json(serde_json::json!({
         "overview": overview,
         "open_listings": open_listings,
         "sector": sector_json(&sector),
+        "sectors": sectors,
     }))
     .into_response()
 }

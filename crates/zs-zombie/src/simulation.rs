@@ -12,6 +12,12 @@ use zs_core::{
 fn default_one() -> f32 {
     1.0
 }
+fn default_extract_radius() -> f32 {
+    8.0
+}
+fn default_true_bool() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,6 +121,14 @@ pub struct WorldSnapshot {
     pub loot_multiplier: f32,
     #[serde(default)]
     pub supply_crates: Vec<SupplyCrateState>,
+    #[serde(default = "default_true_bool")]
+    pub open_sector_mode: bool,
+    #[serde(default)]
+    pub threat_level: u32,
+    #[serde(default)]
+    pub extract_zone: Vec3,
+    #[serde(default = "default_extract_radius")]
+    pub extract_radius: f32,
 }
 
 const ARENA_HALF_EXTENT: f32 = 30.0;
@@ -148,6 +162,15 @@ pub struct ZombieWorld {
     supply_crate_timer_secs: f32,
     pub supply_crates: HashMap<u64, SupplyCrateState>,
     next_crate_id: u64,
+    pub open_sector_mode: bool,
+    pub target_active_zombies: usize,
+    pub respawn_interval_secs: f32,
+    respawn_timer_secs: f32,
+    pub surge_interval_secs: f32,
+    surge_timer_secs: f32,
+    pub threat_level: u32,
+    pub extract_zone: Vec3,
+    pub extract_radius: f32,
     empty_lobby_timer_secs: f32,
     pub players: HashMap<AccountId, PlayerEntityState>,
     pub zombies: HashMap<u64, ZombieEntityState>,
@@ -184,6 +207,15 @@ impl ZombieWorld {
             supply_crate_timer_secs: 15.0,
             supply_crates: HashMap::new(),
             next_crate_id: 1,
+            open_sector_mode: true,
+            target_active_zombies: 10,
+            respawn_interval_secs: 6.0,
+            respawn_timer_secs: 1.5,
+            surge_interval_secs: 120.0,
+            surge_timer_secs: 120.0,
+            threat_level: 1,
+            extract_zone: Vec3::new(22.0, 0.0, -22.0),
+            extract_radius: 8.0,
             empty_lobby_timer_secs: 0.0,
             players: HashMap::new(),
             zombies: HashMap::new(),
@@ -200,6 +232,7 @@ impl ZombieWorld {
         self.phase_timer_secs = 0.0;
         self.empty_lobby_timer_secs = 0.0;
         self.wave_number = 0;
+        self.threat_level = 1;
         self.zombies.clear();
         self.pending_spawn_queue.clear();
         self.active_event = None;
@@ -362,6 +395,16 @@ impl ZombieWorld {
                 self.reset_to_lobby();
             }
         }
+    }
+
+    pub fn revive_player(&mut self, account_id: AccountId, spawn_pos: Vec3) -> bool {
+        if let Some(p) = self.players.get_mut(&account_id) {
+            p.alive = true;
+            p.hp = p.max_hp;
+            p.position = spawn_pos;
+            return true;
+        }
+        false
     }
 
     pub fn update_player_movement(&mut self, account_id: AccountId, pos: Vec3, aim: Vec3) {
@@ -633,33 +676,91 @@ impl ZombieWorld {
                 .update_squad_movement(&alive_positions, dt_secs);
         }
 
+        if self.safe_zone {
+            self.phase = WavePhase::Lobby;
+            self.phase_timer_secs = 0.0;
+            self.zombies.clear();
+            self.pending_spawn_queue.clear();
+            return events;
+        }
+
         match self.phase {
             WavePhase::Lobby => {
-                if self.safe_zone {
-                    return events;
+                if self.open_sector_mode {
+                    self.phase = WavePhase::ActiveWave;
+                    self.wave_number = self.wave_number.max(1);
+                    self.threat_level = self.threat_level.max(1);
+                    self.phase_timer_secs = 0.0;
+                    self.respawn_timer_secs = 0.5;
+                    self.surge_timer_secs = self.surge_interval_secs.max(30.0);
+                    let seeded = self.enqueue_open_sector_patrol(content);
+                    if seeded > 0 {
+                        events.wave_started = Some((self.threat_level, None, Vec::new()));
+                    }
+                } else {
+                    self.phase = WavePhase::Intermission;
+                    self.phase_timer_secs = 3.0;
                 }
-                self.phase = WavePhase::Intermission;
-                self.phase_timer_secs = 3.0;
             }
             WavePhase::Intermission => {
-                if self.safe_zone {
-                    self.phase = WavePhase::Lobby;
+                if self.open_sector_mode {
+                    self.phase = WavePhase::ActiveWave;
                     self.phase_timer_secs = 0.0;
-                    return events;
-                }
-                self.phase_timer_secs -= dt_secs;
-                if self.phase_timer_secs <= 0.0 {
-                    let (w, ev, alerts) = self.start_next_wave(content);
-                    events.wave_started = Some((w, ev, alerts));
+                } else {
+                    self.phase_timer_secs -= dt_secs;
+                    if self.phase_timer_secs <= 0.0 {
+                        let (w, ev, alerts) = self.start_next_wave(content);
+                        events.wave_started = Some((w, ev, alerts));
+                    }
                 }
             }
             WavePhase::ActiveWave => {
+                if self.open_sector_mode {
+                    self.respawn_timer_secs -= dt_secs;
+                    if self.respawn_timer_secs <= 0.0 {
+                        self.enqueue_open_sector_patrol(content);
+                        self.respawn_timer_secs = self.respawn_interval_secs.max(2.0);
+                    }
+                    self.surge_timer_secs -= dt_secs;
+                    if self.surge_timer_secs <= 0.0 {
+                        let survivors: Vec<AccountId> = self
+                            .players
+                            .values()
+                            .filter(|p| p.alive)
+                            .map(|p| p.account_id)
+                            .collect();
+                        let event_xp = self
+                            .active_event
+                            .as_ref()
+                            .map(|e| e.xp_multiplier)
+                            .unwrap_or(1.0);
+                        if !survivors.is_empty() {
+                            events.wave_completed = Some((self.threat_level, event_xp, survivors));
+                        }
+                        self.threat_level = self.threat_level.saturating_add(1);
+                        self.wave_number = self.threat_level;
+                        let alerts = if self.enable_adaptation {
+                            self.hive.evaluate_wave_adaptation(&content.mutations)
+                        } else {
+                            Vec::new()
+                        };
+                        self.active_event =
+                            pick_wave_event(self.threat_level, &content.waves.events);
+                        self.enqueue_open_sector_surge(content);
+                        events.wave_started = Some((
+                            self.threat_level,
+                            self.active_event.as_ref().map(|e| e.codename.clone()),
+                            alerts,
+                        ));
+                        self.surge_timer_secs = self.surge_interval_secs.max(30.0);
+                    }
+                }
+
                 self.tick_spawning(dt_secs, content);
                 self.tick_zombie_ai_and_attacks(dt_secs, &mut events.player_deaths);
 
                 // Periodic supply crate drops inside quarantine sectors.
-                if !self.safe_zone
-                    && self.supply_crates_enabled
+                if self.supply_crates_enabled
                     && self.supply_crates.len() < self.max_supply_crates
                 {
                     self.supply_crate_timer_secs -= dt_secs;
@@ -670,8 +771,7 @@ impl ZombieWorld {
                 }
 
                 // BIO_FOG environmental hazard mitigated by active BIO_FILTER buff.
-                if !self.safe_zone
-                    && self.bio_fog_dps > 0.0
+                if self.bio_fog_dps > 0.0
                     && self
                         .active_event
                         .as_ref()
@@ -693,19 +793,39 @@ impl ZombieWorld {
                 }
 
                 if self.players.values().all(|p| !p.alive) {
-                    let failed_wave = self.wave_number;
-                    events.squad_wiped = Some(failed_wave);
-                    self.wave_number = failed_wave.saturating_sub(1);
-                    self.zombies.clear();
-                    self.pending_spawn_queue.clear();
-                    self.active_event = None;
-                    self.phase = WavePhase::Intermission;
-                    self.phase_timer_secs = self.intermission_secs;
-                    for p in self.players.values_mut() {
-                        p.hp = p.max_hp;
-                        p.alive = true;
+                    if self.open_sector_mode {
+                        let threat = self.threat_level;
+                        events.squad_wiped = Some(threat);
+                        self.threat_level = threat.saturating_sub(1).max(1);
+                        self.wave_number = self.threat_level;
+                        self.zombies.clear();
+                        self.pending_spawn_queue.clear();
+                        self.active_event = None;
+                        self.respawn_timer_secs = 2.0;
+                        self.surge_timer_secs = self.surge_interval_secs.max(30.0);
+                        for p in self.players.values_mut() {
+                            p.hp = p.max_hp;
+                            p.alive = true;
+                            p.position = Vec3::new(0.0, 0.0, 0.0);
+                        }
+                    } else {
+                        let failed_wave = self.wave_number;
+                        events.squad_wiped = Some(failed_wave);
+                        self.wave_number = failed_wave.saturating_sub(1);
+                        self.zombies.clear();
+                        self.pending_spawn_queue.clear();
+                        self.active_event = None;
+                        self.phase = WavePhase::Intermission;
+                        self.phase_timer_secs = self.intermission_secs;
+                        for p in self.players.values_mut() {
+                            p.hp = p.max_hp;
+                            p.alive = true;
+                        }
                     }
-                } else if self.zombies.is_empty() && self.pending_spawn_queue.is_empty() {
+                } else if !self.open_sector_mode
+                    && self.zombies.is_empty()
+                    && self.pending_spawn_queue.is_empty()
+                {
                     let event_xp = self
                         .active_event
                         .as_ref()
@@ -726,6 +846,73 @@ impl ZombieWorld {
         }
 
         events
+    }
+
+    fn enqueue_open_sector_patrol(&mut self, content: &ContentPack) -> usize {
+        let player_count = self.players.values().filter(|p| p.alive).count().max(1);
+        let desired = (self.target_active_zombies + (player_count - 1) * 3)
+            .min(content.waves.max_concurrent_zombies.max(1));
+        let active_plus_pending = self.zombies.len() + self.pending_spawn_queue.len();
+        if active_plus_pending >= desired {
+            return 0;
+        }
+        let needed = (desired - active_plus_pending).min(6);
+        let tier_wave = self
+            .sector_tier
+            .max(1)
+            .saturating_add(self.threat_level.saturating_sub(1));
+        let eligible: Vec<&ZombieArchetypeDef> = content
+            .zombies
+            .values()
+            .filter(|z| z.role != ZombieTacticalRole::ApexBoss && z.min_wave <= tier_wave)
+            .collect();
+        let fallback: Vec<&ZombieArchetypeDef> = content
+            .zombies
+            .values()
+            .filter(|z| z.role != ZombieTacticalRole::ApexBoss)
+            .collect();
+        let pool = if eligible.is_empty() { &fallback } else { &eligible };
+        if pool.is_empty() {
+            return 0;
+        }
+        let mut rng = rand::thread_rng();
+        let mut queued = 0;
+        for _ in 0..needed {
+            let pick = pool[rng.gen_range(0..pool.len())];
+            self.pending_spawn_queue.push(pick.id.clone());
+            queued += 1;
+        }
+        queued
+    }
+
+    fn enqueue_open_sector_surge(&mut self, content: &ContentPack) {
+        let mut rng = rand::thread_rng();
+        let extra = (2 + self.sector_tier as usize).min(6);
+        let tier_wave = self.sector_tier.max(1).saturating_add(self.threat_level);
+        let eligible: Vec<&ZombieArchetypeDef> = content
+            .zombies
+            .values()
+            .filter(|z| z.role != ZombieTacticalRole::ApexBoss && z.min_wave <= tier_wave)
+            .collect();
+        if !eligible.is_empty() {
+            for _ in 0..extra {
+                let pick = eligible[rng.gen_range(0..eligible.len())];
+                self.pending_spawn_queue.push(pick.id.clone());
+            }
+        }
+        let has_boss = self
+            .zombies
+            .values()
+            .any(|z| z.role == ZombieTacticalRole::ApexBoss);
+        if !has_boss && (self.sector_tier >= 2 || self.threat_level % 2 == 0) {
+            if let Some(boss) = content
+                .zombies
+                .values()
+                .find(|z| z.role == ZombieTacticalRole::ApexBoss)
+            {
+                self.pending_spawn_queue.push(boss.id.clone());
+            }
+        }
     }
 
     fn tick_spawning(&mut self, dt_secs: f32, content: &ContentPack) {
@@ -898,6 +1085,10 @@ impl ZombieWorld {
             sector_tier: self.sector_tier,
             loot_multiplier: self.loot_multiplier,
             supply_crates: self.supply_crates.values().cloned().collect(),
+            open_sector_mode: self.open_sector_mode,
+            threat_level: self.threat_level,
+            extract_zone: self.extract_zone,
+            extract_radius: self.extract_radius,
         }
     }
 }
@@ -1121,6 +1312,32 @@ mod tests {
         assert_eq!(world.wave_number, 0);
         assert!(world.zombies.is_empty());
         assert!(world.pending_spawn_queue.is_empty());
+    }
+
+    #[test]
+    fn open_sector_maintains_roaming_pack_and_threat_surge() {
+        let content = load_test_content();
+        let mut world = ZombieWorld::new(DifficultyPreset::Hazard, 15, true);
+        world.open_sector_mode = true;
+        world.target_active_zombies = 4;
+        world.respawn_interval_secs = 2.0;
+        world.surge_interval_secs = 30.0;
+        let pid = Uuid::new_v4();
+        world.upsert_player(pid, "Scout".into(), 3);
+
+        world.step(0.5, &content);
+        assert_eq!(world.phase, WavePhase::ActiveWave);
+        assert_eq!(world.threat_level, 1);
+        assert!(!world.pending_spawn_queue.is_empty() || !world.zombies.is_empty());
+
+        for _ in 0..8 {
+            world.step(0.5, &content);
+        }
+        assert!(!world.zombies.is_empty());
+
+        let ev = world.step(30.0, &content);
+        assert!(ev.wave_started.is_some());
+        assert!(world.threat_level >= 2);
     }
 
     #[test]

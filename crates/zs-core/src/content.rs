@@ -330,6 +330,12 @@ pub struct SectorDefinition {
     #[serde(default)]
     pub entry_key_item_id: Option<String>,
     #[serde(default)]
+    pub death_carried_loss_pct: Option<f32>,
+    #[serde(default)]
+    pub death_bag_loss_pct: Option<f32>,
+    #[serde(default)]
+    pub target_active_zombies: Option<usize>,
+    #[serde(default)]
     pub description: String,
 }
 
@@ -461,6 +467,30 @@ impl ContentPack {
                 if !self.items.contains_key(key_id) {
                     return Err(CoreError::Config(format!(
                         "sector `{}` references unknown entry_key_item_id `{key_id}`",
+                        sector.id
+                    )));
+                }
+            }
+            if let Some(pct) = sector.death_carried_loss_pct {
+                if !pct.is_finite() || !(0.0..=1.0).contains(&pct) {
+                    return Err(CoreError::Config(format!(
+                        "sector `{}` death_carried_loss_pct must be between 0.0 and 1.0",
+                        sector.id
+                    )));
+                }
+            }
+            if let Some(pct) = sector.death_bag_loss_pct {
+                if !pct.is_finite() || !(0.0..=1.0).contains(&pct) {
+                    return Err(CoreError::Config(format!(
+                        "sector `{}` death_bag_loss_pct must be between 0.0 and 1.0",
+                        sector.id
+                    )));
+                }
+            }
+            if let Some(cap) = sector.target_active_zombies {
+                if cap == 0 {
+                    return Err(CoreError::Config(format!(
+                        "sector `{}` target_active_zombies must be at least 1",
                         sector.id
                     )));
                 }

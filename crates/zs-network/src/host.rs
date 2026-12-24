@@ -188,11 +188,7 @@ impl GameServerHost {
         let mut config = config;
         if let Some(preset_id) = config.sector.sector_preset_id.clone() {
             if let Some(preset) = content.sectors.get(&preset_id) {
-                config.sector.zone_kind = preset.zone_kind;
-                config.sector.sector_tier = preset.tier;
-                config.sector.loot_multiplier = preset.loot_multiplier;
-                config.sector.loot_drop_chance = preset.loot_drop_chance;
-                config.sector.entry_key_item_id = preset.entry_key_item_id.clone();
+                apply_sector_preset(&mut config.sector, preset);
             }
         }
 
@@ -211,6 +207,7 @@ impl GameServerHost {
         world.max_supply_crates = config.sector.max_supply_crates;
         world.supply_crate_spawn_interval_secs =
             config.sector.supply_crate_spawn_interval_secs as f32;
+        sync_world_open_sector(&mut world, &config.sector);
 
         let rate_limiter = TokenBucket::new(
             config.network.rate_limit_per_sec,
@@ -1628,17 +1625,28 @@ impl GameServerHost {
                         world.step(dt_secs, &content)
                     };
 
+                    let (loop_mode_open, surge_loot_mult) = {
+                        let cfg = self.config.read().await;
+                        (
+                            cfg.sector.loop_mode == zs_core::SectorLoopMode::OpenSector,
+                            cfg.sector.loot_multiplier,
+                        )
+                    };
+
                     if let Some((wave, event, warnings)) = events.wave_started {
                         let _ = self.broadcast_tx.send(ServerMessage::HiveAlert { wave, event, warnings });
                     }
 
                     if let Some(failed_wave) = events.squad_wiped {
-                        let intermission_secs = self.config.read().await.gameplay.intermission_secs;
+                        let msg = if loop_mode_open {
+                            format!("Sector overrun at Threat Level {failed_wave}. Squad redeploying at entry.")
+                        } else {
+                            let intermission_secs = self.config.read().await.gameplay.intermission_secs;
+                            format!("Squad wiped on Wave #{failed_wave}. Retrying in {intermission_secs}s.")
+                        };
                         let _ = self.broadcast_tx.send(ServerMessage::Announcement {
-                            actor: "SYSTEM".into(),
-                            message: format!(
-                                "Squad wiped on Wave #{failed_wave}. Retrying in {intermission_secs}s."
-                            ),
+                            actor: "SECTOR".into(),
+                            message: msg,
                         });
                     }
 
@@ -1652,12 +1660,34 @@ impl GameServerHost {
                                 cfg.gameplay.global_xp_multiplier,
                             )
                         };
+                        let bonus_cash = ((60.0 + (wave as f32) * 20.0) * surge_loot_mult).round() as i64;
+                        let clear_msg = if loop_mode_open {
+                            format!("Threat Level {wave} survived! +${bonus_cash} carried hazard pay — extract anytime with /extract.")
+                        } else {
+                            format!("Wave #{wave} cleared! Next wave in {intermission_secs}s.")
+                        };
                         let _ = self.broadcast_tx.send(ServerMessage::Announcement {
-                            actor: "SYSTEM".into(),
-                            message: format!(
-                                "Wave #{wave} cleared! Next wave in {intermission_secs}s."
-                            ),
+                            actor: if loop_mode_open { "SECTOR".into() } else { "SYSTEM".into() },
+                            message: clear_msg,
                         });
+                        if loop_mode_open && bonus_cash > 0 {
+                            for pid in &survivors {
+                                if let Err(e) = self
+                                    .store
+                                    .adjust_currency(
+                                        Uuid::now_v7(),
+                                        *pid,
+                                        &server_id,
+                                        CurrencySource::KillDrop,
+                                        0,
+                                        bonus_cash,
+                                    )
+                                    .await
+                                {
+                                    tracing::warn!(%pid, "failed to award sector survival bonus: {e}");
+                                }
+                            }
+                        }
                         let (granted, mult) = self.progression.calculate_wave_reward(
                             wave,
                             event_xp,
@@ -1736,7 +1766,7 @@ impl GameServerHost {
                                     .iter()
                                     .map(|(inst, _, qty)| (*inst, *qty))
                                     .collect();
-                                if self
+                                match self
                                     .store
                                     .apply_death_penalty(
                                         dead_id,
@@ -1747,9 +1777,15 @@ impl GameServerHost {
                                         durability_loss,
                                     )
                                     .await
-                                    .is_ok()
                                 {
+                                    Err(e) => {
+                                        tracing::warn!(%dead_id, "failed to apply sector death penalty: {e}");
+                                    }
+                                    Ok(()) => {
                                     self.refresh_player_loadout(dead_id).await;
+                                    if sector_cfg.loop_mode == zs_core::SectorLoopMode::OpenSector {
+                                        self.world.write().await.revive_player(dead_id, Vec3::new(0.0, 0.0, 0.0));
+                                    }
                                     let lost_summary = if lost_items.is_empty() {
                                         "0 bag items".to_string()
                                     } else {
@@ -1785,6 +1821,7 @@ impl GameServerHost {
                                             actor: "SECTOR".into(),
                                             message: msg,
                                         });
+                                    }
                                     }
                                 }
                             }
@@ -2056,11 +2093,7 @@ impl ServerControlBridge for GameServerHost {
             let mut cfg = self.config.write().await;
             if let Some(preset_id) = cfg.sector.sector_preset_id.clone() {
                 if let Some(preset) = new_pack.sectors.get(&preset_id) {
-                    cfg.sector.zone_kind = preset.zone_kind;
-                    cfg.sector.sector_tier = preset.tier;
-                    cfg.sector.loot_multiplier = preset.loot_multiplier;
-                    cfg.sector.loot_drop_chance = preset.loot_drop_chance;
-                    cfg.sector.entry_key_item_id = preset.entry_key_item_id.clone();
+                    apply_sector_preset(&mut cfg.sector, preset);
                 }
             }
             cfg.sector.clone()
@@ -2079,6 +2112,7 @@ impl ServerControlBridge for GameServerHost {
             world.max_supply_crates = sector_snap.max_supply_crates;
             world.supply_crate_spawn_interval_secs =
                 sector_snap.supply_crate_spawn_interval_secs as f32;
+            sync_world_open_sector(&mut world, &sector_snap);
         }
 
         let online_ids: Vec<AccountId> = self.sessions.read().await.keys().copied().collect();
@@ -2153,4 +2187,99 @@ impl ServerControlBridge for GameServerHost {
             .cloned()
             .collect()
     }
+
+    async fn list_sectors(&self) -> Vec<zs_core::SectorDefinition> {
+        let mut sectors: Vec<_> = self.content.read().await.sectors.values().cloned().collect();
+        sectors.sort_by(|a, b| a.tier.cmp(&b.tier).then(a.id.cmp(&b.id)));
+        sectors
+    }
+
+    async fn switch_sector_preset(&self, preset_id: &str) -> CoreResult<String> {
+        let preset = self
+            .content
+            .read()
+            .await
+            .sectors
+            .get(preset_id.trim())
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("unknown sector preset `{preset_id}`")))?;
+
+        let sector_snap = {
+            let mut cfg = self.config.write().await;
+            cfg.sector.sector_preset_id = Some(preset.id.clone());
+            apply_sector_preset(&mut cfg.sector, &preset);
+            cfg.sector.clone()
+        };
+
+        {
+            let mut world = self.world.write().await;
+            world.safe_zone = sector_snap.enabled && sector_snap.zone_kind == ZoneKind::SafeZone;
+            world.sector_tier = sector_snap.sector_tier;
+            world.loot_multiplier = sector_snap.loot_multiplier;
+            world.bio_fog_dps = sector_snap.bio_fog_dps;
+            world.supply_crates_enabled =
+                sector_snap.enabled && sector_snap.supply_crates_enabled && !world.safe_zone;
+            world.max_supply_crates = sector_snap.max_supply_crates;
+            world.supply_crate_spawn_interval_secs =
+                sector_snap.supply_crate_spawn_interval_secs as f32;
+            sync_world_open_sector(&mut world, &sector_snap);
+            if world.safe_zone {
+                world.zombies.clear();
+                world.pending_spawn_queue.clear();
+                world.phase = zs_zombie::WavePhase::Lobby;
+            }
+        }
+
+        let online_ids: Vec<AccountId> = self.sessions.read().await.keys().copied().collect();
+        for id in online_ids {
+            self.refresh_player_loadout(id).await;
+        }
+
+        let msg = format!(
+            "Sector switched to {} ({:?}, Tier {}, {:.2}x loot, {:.0}% carried loss).",
+            preset.display_name,
+            preset.zone_kind,
+            preset.tier,
+            preset.loot_multiplier,
+            sector_snap.death_carried_loss_pct * 100.0
+        );
+        let _ = self.broadcast_tx.send(ServerMessage::Announcement {
+            actor: "SECTOR".into(),
+            message: msg.clone(),
+        });
+        Ok(msg)
+    }
+
+    async fn revive_player(&self, account_id: AccountId) -> bool {
+        self.world
+            .write()
+            .await
+            .revive_player(account_id, Vec3::new(0.0, 0.0, 0.0))
+    }
+}
+
+fn apply_sector_preset(cfg: &mut zs_core::SectorConfig, preset: &zs_core::SectorDefinition) {
+    cfg.zone_kind = preset.zone_kind;
+    cfg.sector_tier = preset.tier;
+    cfg.loot_multiplier = preset.loot_multiplier;
+    cfg.loot_drop_chance = preset.loot_drop_chance;
+    cfg.entry_key_item_id = preset.entry_key_item_id.clone();
+    if let Some(pct) = preset.death_carried_loss_pct {
+        cfg.death_carried_loss_pct = pct;
+    }
+    if let Some(pct) = preset.death_bag_loss_pct {
+        cfg.death_bag_loss_pct = pct;
+    }
+    if let Some(cap) = preset.target_active_zombies {
+        cfg.open_sector_target_zombies = cap;
+    }
+}
+
+fn sync_world_open_sector(world: &mut ZombieWorld, sector: &zs_core::SectorConfig) {
+    world.open_sector_mode = sector.loop_mode == zs_core::SectorLoopMode::OpenSector;
+    world.target_active_zombies = sector.open_sector_target_zombies.max(1);
+    world.respawn_interval_secs = sector.open_sector_respawn_interval_secs.max(2) as f32;
+    world.surge_interval_secs = sector.open_sector_surge_interval_secs.max(30) as f32;
+    world.extract_zone = Vec3::new(sector.extract_zone_x, 0.0, sector.extract_zone_z);
+    world.extract_radius = sector.extract_radius.max(1.0);
 }
