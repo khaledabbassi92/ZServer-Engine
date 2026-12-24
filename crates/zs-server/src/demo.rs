@@ -80,6 +80,10 @@ pub async fn run_demo(custom_db_path: Option<PathBuf>) -> ExitCode {
         url: db_url.clone(),
         max_connections: 4,
     };
+    // Demo verifies classic Wave 1->2->3 Hive-Mind adaptation and ephemeral key rotation
+    // regardless of the server's open-sector default or persistent token secret env var.
+    cfg.sector.loop_mode = zs_core::SectorLoopMode::Waves;
+    cfg.network.token_secret_env = format!("AEGIS_DEMO_EPHEMERAL_SECRET_{}", Uuid::now_v7().simple());
 
     let content = match ContentPack::load_from_dir(&cfg.content_dir) {
         Ok(c) => c,
@@ -179,17 +183,6 @@ pub async fn run_demo(custom_db_path: Option<PathBuf>) -> ExitCode {
     // -------------------------------------------------------------------------
     println!("\n--- PHASE 2: Multi-Rank System, Inheritance, Synergies & Privilege Firewall ---");
 
-    // 2a. Level requirement enforcement: RookieKestrel (Lvl 1) CANNOT receive HAZMAT-VETERAN (Lvl 25)
-    let lvl_gate = host
-        .run_console_command("/rank grant RookieKestrel HAZMAT-VETERAN perm global \"Too low\"")
-        .await;
-    report.record(
-        "RANKS",
-        "Enforce min_level_requirement on HAZMAT-VETERAN",
-        matches!(lvl_gate, Err(CoreError::Validation(_))),
-        format!("Lvl 1 blocked: {:?}", lvl_gate.err()),
-    );
-
     // 2b. Assign simultaneous identity + supporter + server-scoped + staff roles
     host.run_console_command(
         "/rank grant FieldVance FIELD-OPERATIVE perm global \"Cleared lvl 12\"",
@@ -226,6 +219,31 @@ pub async fn run_demo(custom_db_path: Option<PathBuf>) -> ExitCode {
     host.run_console_command("/rank grant OverseerVoss OVERSEER perm global \"Command overseer\"")
         .await
         .unwrap();
+
+    // 2a. Level requirement enforcement via in-game command (Console intentionally bypasses level gates)
+    let bridge_p2: Arc<dyn ServerControlBridge> = host.clone();
+    let overseer_caller = CommandCaller {
+        account_id: Some(accounts["OverseerVoss"]),
+        label: "OverseerVoss".into(),
+        source: CommandSource::InGame,
+    };
+    let lvl_gate = host
+        .commands
+        .dispatch(
+            &overseer_caller,
+            "/rank grant RookieKestrel HAZMAT-VETERAN perm global \"Too low\"",
+            host.store.clone(),
+            host.ranks.clone(),
+            host.progression.clone(),
+            bridge_p2,
+        )
+        .await;
+    report.record(
+        "RANKS",
+        "Enforce min_level_requirement on HAZMAT-VETERAN",
+        matches!(lvl_gate, Err(CoreError::Validation(_))),
+        format!("Lvl 1 blocked (in-game): {:?}", lvl_gate.err()),
+    );
 
     let nyx_id = accounts["HazmatNyx"];
     let nyx_card = host.build_player_card(nyx_id).await.unwrap();
@@ -709,6 +727,12 @@ pub async fn run_demo(custom_db_path: Option<PathBuf>) -> ExitCode {
     );
 
     // [SIM-CLIENT] Test unauthorized Level-5 weapon attempt by Level-1 RookieKestrel
+    {
+        let mut w = host.world.write().await;
+        if matches!(w.players.get(&accounts["RookieKestrel"]), Some(p) if !p.alive) {
+            w.revive_player(accounts["RookieKestrel"], Vec3::new(0.0, 0.0, 0.0));
+        }
+    }
     let target_zid = {
         let w = host.world.read().await;
         w.zombies.values().next().unwrap().entity_id
