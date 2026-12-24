@@ -1232,18 +1232,34 @@ impl GameServerHost {
                                 } else {
                                     CurrencySource::KillDrop
                                 };
-                                let applied = self
-                                    .store
-                                    .adjust_currency(
-                                        hit_outcome.event_id,
-                                        account_id,
-                                        &server_id,
-                                        src,
-                                        0,
-                                        cash,
-                                    )
-                                    .await
-                                    .unwrap_or(false);
+                                let applied = if cash > 0 {
+                                    match self
+                                        .store
+                                        .adjust_currency(
+                                            hit_outcome.event_id,
+                                            account_id,
+                                            &server_id,
+                                            src,
+                                            0,
+                                            cash,
+                                        )
+                                        .await
+                                    {
+                                        Ok(ok) => ok,
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                error = %e,
+                                                %account_id,
+                                                server_id = %server_id,
+                                                cash,
+                                                "failed to persist kill cash drop"
+                                            );
+                                            false
+                                        }
+                                    }
+                                } else {
+                                    false
+                                };
                                 let updated_wallet = if applied {
                                     self.store
                                         .get_wallet(
@@ -1291,7 +1307,7 @@ impl GameServerHost {
                                         .iter()
                                         .any(|i| i.item_id == def.id && i.quantity < def.max_stack);
                                     if can_stack || (bag.len() as u32) < bag_slots {
-                                        if self
+                                        match self
                                             .store
                                             .add_item(
                                                 account_id,
@@ -1302,20 +1318,29 @@ impl GameServerHost {
                                                 def.max_stack,
                                             )
                                             .await
-                                            .is_ok()
                                         {
-                                            let loot_msg = format!(
-                                                "Looted {qty}x {} (+${cash} carried)",
-                                                def.display_name
-                                            );
-                                            notice = Some(loot_msg);
-                                            loot_event = Some(ServerMessage::LootDrop {
-                                                item_id: def.id.clone(),
-                                                display_name: def.display_name.clone(),
-                                                quantity: qty,
-                                                cash_awarded: cash,
-                                                bag_full: false,
-                                            });
+                                            Ok(_) => {
+                                                let loot_msg = format!(
+                                                    "Looted {qty}x {} (+${cash} carried)",
+                                                    def.display_name
+                                                );
+                                                notice = Some(loot_msg);
+                                                loot_event = Some(ServerMessage::LootDrop {
+                                                    item_id: def.id.clone(),
+                                                    display_name: def.display_name.clone(),
+                                                    quantity: qty,
+                                                    cash_awarded: cash,
+                                                    bag_full: false,
+                                                });
+                                            }
+                                            Err(e) => {
+                                                tracing::warn!(
+                                                    error = %e,
+                                                    %account_id,
+                                                    item_id = %def.id,
+                                                    "failed to persist kill loot drop"
+                                                );
+                                            }
                                         }
                                     } else {
                                         notice = Some(format!(
@@ -1470,8 +1495,9 @@ impl GameServerHost {
                 }
             }
             ClientMessage::ClaimCrate { crate_id } => {
+                let max_distance = self.config.read().await.sector.supply_crate_claim_distance;
                 match self
-                    .claim_supply_crate_for_player(account_id, crate_id, 12.0)
+                    .claim_supply_crate_for_player(account_id, crate_id, max_distance)
                     .await
                 {
                     Ok(msg) => Some(msg),
@@ -1662,7 +1688,7 @@ impl GameServerHost {
                         };
                         let bonus_cash = ((60.0 + (wave as f32) * 20.0) * surge_loot_mult).round() as i64;
                         let clear_msg = if loop_mode_open {
-                            format!("Threat Level {wave} survived! +${bonus_cash} carried hazard pay — extract anytime with /extract.")
+                            format!("Threat Level {wave} survived! +${bonus_cash} carried hazard pay — bank anytime with /bank or /extract.")
                         } else {
                             format!("Wave #{wave} cleared! Next wave in {intermission_secs}s.")
                         };
@@ -1899,17 +1925,29 @@ impl GameServerHost {
         };
         let cash = ((base_cash as f32) * sector_cfg.loot_multiplier.max(0.1)).round() as i64;
 
-        let _applied = self
-            .store
-            .adjust_currency(
-                event_id,
-                account_id,
-                &server_id,
-                CurrencySource::SupplyCrate,
-                0,
-                cash,
-            )
-            .await?;
+        let applied = if cash > 0 {
+            match self
+                .store
+                .adjust_currency(
+                    event_id,
+                    account_id,
+                    &server_id,
+                    CurrencySource::SupplyCrate,
+                    0,
+                    cash,
+                )
+                .await
+            {
+                Ok(ok) => ok,
+                Err(e) => {
+                    // Put the crate back so players never lose loot on a database error.
+                    self.world.write().await.restore_supply_crate(claimed);
+                    return Err(e);
+                }
+            }
+        } else {
+            false
+        };
         let wallet = self
             .store
             .get_wallet(
@@ -1946,7 +1984,7 @@ impl GameServerHost {
                 .iter()
                 .any(|i| i.item_id == def.id && i.quantity < def.max_stack);
             if can_stack || (bag.len() as u32) < bag_slots {
-                if self
+                match self
                     .store
                     .add_item(
                         account_id,
@@ -1957,27 +1995,40 @@ impl GameServerHost {
                         def.max_stack,
                     )
                     .await
-                    .is_ok()
                 {
-                    granted_item_id = Some(def.id);
-                    granted_qty = qty;
+                    Ok(_) => {
+                        granted_item_id = Some(def.id);
+                        granted_qty = qty;
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            %account_id,
+                            crate_id = claimed.crate_id,
+                            item_id = %def.id,
+                            "failed to persist supply crate item drop"
+                        );
+                    }
                 }
             }
         }
 
-        if let Some(sess) = self.sessions.read().await.get(&account_id).cloned() {
-            let _ = sess.tx.try_send(ServerMessage::WalletUpdate {
-                banked_cash: wallet.banked_cash,
-                carried_cash: wallet.carried_cash,
-                delta_banked: 0,
-                delta_carried: cash,
-                reason: "supply_crate".into(),
-            });
+        let cash_awarded = if applied { cash } else { 0 };
+        if applied {
+            if let Some(sess) = self.sessions.read().await.get(&account_id).cloned() {
+                let _ = sess.tx.try_send(ServerMessage::WalletUpdate {
+                    banked_cash: wallet.banked_cash,
+                    carried_cash: wallet.carried_cash,
+                    delta_banked: 0,
+                    delta_carried: cash_awarded,
+                    reason: "supply_crate".into(),
+                });
+            }
         }
 
         Ok(ServerMessage::CrateClaimed {
             crate_id: claimed.crate_id,
-            cash_awarded: cash,
+            cash_awarded,
             item_id: granted_item_id,
             quantity: granted_qty,
         })
@@ -2280,6 +2331,4 @@ fn sync_world_open_sector(world: &mut ZombieWorld, sector: &zs_core::SectorConfi
     world.target_active_zombies = sector.open_sector_target_zombies.max(1);
     world.respawn_interval_secs = sector.open_sector_respawn_interval_secs.max(2) as f32;
     world.surge_interval_secs = sector.open_sector_surge_interval_secs.max(30) as f32;
-    world.extract_zone = Vec3::new(sector.extract_zone_x, 0.0, sector.extract_zone_z);
-    world.extract_radius = sector.extract_radius.max(1.0);
 }

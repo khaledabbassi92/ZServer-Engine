@@ -96,12 +96,6 @@ export function OverviewPage({
                 `${Math.round((world.sector.death_carried_loss_pct ?? 0.4) * 100)}% / ${Math.round((world.sector.death_bag_loss_pct ?? 0.35) * 100)}%`,
               ],
               ['Supply Crates', String(world.snapshot.supply_crates?.length ?? 0)],
-              [
-                'Extract Zone',
-                world.snapshot.extract_zone
-                  ? `(${Math.round(world.snapshot.extract_zone.x)}, ${Math.round(world.snapshot.extract_zone.z)}) r=${Math.round(world.snapshot.extract_radius ?? 8)}m`
-                  : 'Anywhere',
-              ],
             ] as [string, string][])
           : []),
       ]

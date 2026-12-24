@@ -169,14 +169,8 @@ fn default_open_sector_respawn_interval_secs() -> u32 {
 fn default_open_sector_surge_interval_secs() -> u32 {
     120
 }
-fn default_extract_zone_x() -> f32 {
-    22.0
-}
-fn default_extract_zone_z() -> f32 {
-    -22.0
-}
-fn default_extract_radius() -> f32 {
-    8.0
+fn default_supply_crate_claim_distance() -> f32 {
+    12.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,16 +248,9 @@ pub struct SectorConfig {
     /// Seconds between escalating threat surges / boss spawns in open-sector mode.
     #[serde(default = "default_open_sector_surge_interval_secs")]
     pub open_sector_surge_interval_secs: u32,
-    /// When true, `/extract` in a quarantine sector requires standing inside `extract_radius`
-    /// of `(extract_zone_x, extract_zone_z)`. When false, players can extract anywhere safe.
-    #[serde(default)]
-    pub extract_require_zone: bool,
-    #[serde(default = "default_extract_zone_x")]
-    pub extract_zone_x: f32,
-    #[serde(default = "default_extract_zone_z")]
-    pub extract_zone_z: f32,
-    #[serde(default = "default_extract_radius")]
-    pub extract_radius: f32,
+    /// Maximum distance in meters from which a player can claim a supply crate.
+    #[serde(default = "default_supply_crate_claim_distance")]
+    pub supply_crate_claim_distance: f32,
 }
 
 impl Default for SectorConfig {
@@ -301,10 +288,7 @@ impl Default for SectorConfig {
             open_sector_target_zombies: 10,
             open_sector_respawn_interval_secs: 6,
             open_sector_surge_interval_secs: 120,
-            extract_require_zone: false,
-            extract_zone_x: 22.0,
-            extract_zone_z: -22.0,
-            extract_radius: 8.0,
+            supply_crate_claim_distance: 12.0,
         }
     }
 }
@@ -493,9 +477,11 @@ impl ServerConfig {
                 "sector.market_fee_pct must be between 0.0 and 0.5".into(),
             ));
         }
-        if !self.sector.extract_radius.is_finite() || self.sector.extract_radius <= 0.0 {
+        if !self.sector.supply_crate_claim_distance.is_finite()
+            || self.sector.supply_crate_claim_distance <= 0.0
+        {
             return Err(CoreError::Config(
-                "sector.extract_radius must be greater than 0".into(),
+                "sector.supply_crate_claim_distance must be greater than 0".into(),
             ));
         }
         if self.sector.open_sector_target_zombies == 0 {

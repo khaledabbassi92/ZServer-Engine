@@ -12,9 +12,6 @@ use zs_core::{
 fn default_one() -> f32 {
     1.0
 }
-fn default_extract_radius() -> f32 {
-    8.0
-}
 fn default_true_bool() -> bool {
     true
 }
@@ -125,10 +122,6 @@ pub struct WorldSnapshot {
     pub open_sector_mode: bool,
     #[serde(default)]
     pub threat_level: u32,
-    #[serde(default)]
-    pub extract_zone: Vec3,
-    #[serde(default = "default_extract_radius")]
-    pub extract_radius: f32,
 }
 
 const ARENA_HALF_EXTENT: f32 = 30.0;
@@ -169,8 +162,6 @@ pub struct ZombieWorld {
     pub surge_interval_secs: f32,
     surge_timer_secs: f32,
     pub threat_level: u32,
-    pub extract_zone: Vec3,
-    pub extract_radius: f32,
     empty_lobby_timer_secs: f32,
     pub players: HashMap<AccountId, PlayerEntityState>,
     pub zombies: HashMap<u64, ZombieEntityState>,
@@ -214,8 +205,6 @@ impl ZombieWorld {
             surge_interval_secs: 120.0,
             surge_timer_secs: 120.0,
             threat_level: 1,
-            extract_zone: Vec3::new(22.0, 0.0, -22.0),
-            extract_radius: 8.0,
             empty_lobby_timer_secs: 0.0,
             players: HashMap::new(),
             zombies: HashMap::new(),
@@ -384,6 +373,11 @@ impl ZombieWorld {
         self.supply_crates
             .remove(&crate_id)
             .ok_or_else(|| CoreError::NotFound(format!("supply crate #{crate_id} already claimed")))
+    }
+
+    /// Restores a previously removed supply crate (e.g., if persisting its reward fails).
+    pub fn restore_supply_crate(&mut self, crate_state: SupplyCrateState) {
+        self.supply_crates.insert(crate_state.crate_id, crate_state);
     }
 
     pub fn remove_player(&mut self, account_id: AccountId) {
@@ -1087,8 +1081,6 @@ impl ZombieWorld {
             supply_crates: self.supply_crates.values().cloned().collect(),
             open_sector_mode: self.open_sector_mode,
             threat_level: self.threat_level,
-            extract_zone: self.extract_zone,
-            extract_radius: self.extract_radius,
         }
     }
 }

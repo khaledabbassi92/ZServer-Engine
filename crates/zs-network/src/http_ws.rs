@@ -281,10 +281,7 @@ fn sector_json(sector: &zs_core::SectorConfig) -> serde_json::Value {
         "bio_filter_duration_secs": sector.bio_filter_duration_secs,
         "loop_mode": sector.loop_mode,
         "open_sector_target_zombies": sector.open_sector_target_zombies,
-        "extract_require_zone": sector.extract_require_zone,
-        "extract_zone_x": sector.extract_zone_x,
-        "extract_zone_z": sector.extract_zone_z,
-        "extract_radius": sector.extract_radius,
+        "supply_crate_claim_distance": sector.supply_crate_claim_distance,
     })
 }
 

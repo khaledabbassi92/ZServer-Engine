@@ -1,1616 +1,950 @@
-diff --git a/config/content/sectors.toml b/config/content/sectors.toml
-index 37946ed..2278d2c 100644
---- a/config/content/sectors.toml
-+++ b/config/content/sectors.toml
-@@ -1,5 +1,5 @@
- # Aegis Quarantine // Configurable Open-Sector Definitions
--# Reference any sector ID via `server.toml` or transfer tickets.
-+# Reference any sector ID via `server.toml` (`sector_preset_id`), `/sector set <id>`, or transfer tickets.
- 
- [[sectors]]
- id = "safe-zone-hub"
-@@ -8,7 +8,9 @@ zone_kind = "safe_zone"
- tier = 0
- loot_multiplier = 0.0
- loot_drop_chance = 0.0
--description = "Protected trading outpost. Bank cash, gear up, repair, trade, and pick a sector."
-+death_carried_loss_pct = 0.0
-+death_bag_loss_pct = 0.0
-+description = "Protected trading outpost. Bank cash, gear up, repair, trade, and deploy to a sector."
- 
- [[sectors]]
- id = "sector-01-alpha"
-@@ -17,7 +19,10 @@ zone_kind = "quarantine_sector"
- tier = 1
- loot_multiplier = 1.0
- loot_drop_chance = 0.30
--description = "Low-risk quarantine perimeter. Steady salvage and starter drops."
-+death_carried_loss_pct = 0.35
-+death_bag_loss_pct = 0.30
-+target_active_zombies = 10
-+description = "Low-risk quarantine perimeter. Steady salvage, supply crates, and starter drops."
- 
- [[sectors]]
- id = "sector-02-bravo"
-@@ -26,8 +31,11 @@ zone_kind = "quarantine_sector"
- tier = 2
- loot_multiplier = 1.65
- loot_drop_chance = 0.38
-+death_carried_loss_pct = 0.40
-+death_bag_loss_pct = 0.35
-+target_active_zombies = 14
- entry_key_item_id = "SECTOR_2_KEY"
--description = "Medium-risk lab corridor. Stronger packs, blackbox drives, and mods."
-+description = "Medium-risk lab corridor. Stronger packs, blackbox drives, and weapon mods."
- 
- [[sectors]]
- id = "sector-03-charlie"
-@@ -36,6 +44,9 @@ zone_kind = "quarantine_sector"
- tier = 3
- loot_multiplier = 2.40
- loot_drop_chance = 0.45
-+death_carried_loss_pct = 0.50
-+death_bag_loss_pct = 0.40
-+target_active_zombies = 18
- entry_key_item_id = "SECTOR_3_KEY"
- description = "High-risk breach district. Heavy armor, top packs, and specimen cores."
- 
-@@ -46,5 +57,8 @@ zone_kind = "quarantine_sector"
- tier = 4
- loot_multiplier = 3.50
- loot_drop_chance = 0.55
-+death_carried_loss_pct = 0.60
-+death_bag_loss_pct = 0.50
-+target_active_zombies = 22
- entry_key_item_id = "REDZONE_PASS"
- description = "Extreme-risk containment core. Boss hunts and top-tier loot."
 diff --git a/config/server.toml b/config/server.toml
-index 97d4bc5..1dce678 100644
+index 1dce678..163fc7c 100644
 --- a/config/server.toml
 +++ b/config/server.toml
-@@ -1,7 +1,7 @@
- server_id = "sector-01-alpha"
- display_name = "SECTOR-01 // CONTAINMENT ALPHA"
- region = "eu-west"
--mode = "outbreak_survival"
-+mode = "open_sector"
- map_name = "quarantine_yard_04"
- max_players = 32
- tick_rate_hz = 20
-@@ -65,3 +65,11 @@ supply_crate_spawn_interval_secs = 45
- supply_crate_cash_min = 40
- supply_crate_cash_max = 140
- max_weapon_mods = 3
-+loop_mode = "open_sector"
-+open_sector_target_zombies = 10
-+open_sector_respawn_interval_secs = 6
-+open_sector_surge_interval_secs = 120
-+extract_require_zone = false
-+extract_zone_x = 22.0
-+extract_zone_z = -22.0
-+extract_radius = 8.0
+@@ -69,7 +69,4 @@ loop_mode = "open_sector"
+ open_sector_target_zombies = 10
+ open_sector_respawn_interval_secs = 6
+ open_sector_surge_interval_secs = 120
+-extract_require_zone = false
+-extract_zone_x = 22.0
+-extract_zone_z = -22.0
+-extract_radius = 8.0
++supply_crate_claim_distance = 12.0
 diff --git a/crates/zs-commands/src/builtins.rs b/crates/zs-commands/src/builtins.rs
-index 7c79b1e..f84ae6c 100644
+index f84ae6c..ba8accf 100644
 --- a/crates/zs-commands/src/builtins.rs
 +++ b/crates/zs-commands/src/builtins.rs
-@@ -43,6 +43,8 @@ pub fn register_builtin_commands(engine: &mut CommandEngine) {
-     engine.register(Arc::new(ModCmd::new()));
-     engine.register(Arc::new(CrateCmd::new()));
-     engine.register(Arc::new(EconomyCmd::new()));
-+    engine.register(Arc::new(SectorCmd::new()));
-+    engine.register(Arc::new(RespawnCmd::new()));
- }
- 
- async fn resolve_target_account(
-@@ -2155,12 +2157,30 @@ impl CommandHandler for ExtractCmd {
+@@ -2157,30 +2157,13 @@ impl CommandHandler for ExtractCmd {
      ) -> CoreResult<CommandOutput> {
          let (actor_id, sector) = require_player_and_sector(caller, ctx).await?;
          let snap = ctx.server.world_snapshot().await;
--        let allowed = sector.zone_kind == ZoneKind::SafeZone
--            || matches!(snap.phase, WavePhase::Lobby | WavePhase::Intermission);
--        if !allowed {
--            return Err(CoreError::Validation(
--                "extract is available in a Safe Zone or during wave intermission".into(),
--            ));
-+        if sector.zone_kind != ZoneKind::SafeZone {
-+            if snap.open_sector_mode {
-+                if sector.extract_require_zone {
-+                    let player_pos = snap
-+                        .players
-+                        .iter()
-+                        .find(|p| p.account_id == actor_id)
-+                        .map(|p| p.position)
-+                        .ok_or_else(|| {
-+                            CoreError::Validation("you must be spawned in the sector to extract".into())
-+                        })?;
-+                    let dist = player_pos.distance_to(&snap.extract_zone);
-+                    if dist > snap.extract_radius {
-+                        return Err(CoreError::Validation(format!(
-+                            "move to the extraction zone ({:.0}, {:.0}) — {:.1}m away (radius {:.0}m)",
-+                            snap.extract_zone.x, snap.extract_zone.z, dist, snap.extract_radius
-+                        )));
-+                    }
-+                }
-+            } else if !matches!(snap.phase, WavePhase::Lobby | WavePhase::Intermission) {
-+                return Err(CoreError::Validation(
-+                    "extract is available in a Safe Zone or during wave intermission".into(),
-+                ));
-+            }
+-        if sector.zone_kind != ZoneKind::SafeZone {
+-            if snap.open_sector_mode {
+-                if sector.extract_require_zone {
+-                    let player_pos = snap
+-                        .players
+-                        .iter()
+-                        .find(|p| p.account_id == actor_id)
+-                        .map(|p| p.position)
+-                        .ok_or_else(|| {
+-                            CoreError::Validation("you must be spawned in the sector to extract".into())
+-                        })?;
+-                    let dist = player_pos.distance_to(&snap.extract_zone);
+-                    if dist > snap.extract_radius {
+-                        return Err(CoreError::Validation(format!(
+-                            "move to the extraction zone ({:.0}, {:.0}) — {:.1}m away (radius {:.0}m)",
+-                            snap.extract_zone.x, snap.extract_zone.z, dist, snap.extract_radius
+-                        )));
+-                    }
+-                }
+-            } else if !matches!(snap.phase, WavePhase::Lobby | WavePhase::Intermission) {
+-                return Err(CoreError::Validation(
+-                    "extract is available in a Safe Zone or during wave intermission".into(),
+-                ));
+-            }
++        if sector.zone_kind != ZoneKind::SafeZone
++            && !snap.open_sector_mode
++            && !matches!(snap.phase, WavePhase::Lobby | WavePhase::Intermission)
++        {
++            return Err(CoreError::Validation(
++                "extract is available in a Safe Zone or during wave intermission".into(),
++            ));
          }
          let out = ctx
              .store
-@@ -3244,6 +3264,201 @@ impl CommandHandler for EconomyCmd {
-     }
- }
- 
-+// --- /sector ---
-+struct SectorCmd {
-+    spec: CommandSpec,
-+}
-+impl SectorCmd {
-+    fn new() -> Self {
-+        Self {
-+            spec: CommandSpec {
-+                name: "sector".into(),
-+                aliases: vec!["sec".into(), "sectors".into()],
-+                category: CommandCategory::Gameplay,
-+                permission: None,
-+                usage: "/sector [list | info [id] | set <preset_id>]".into(),
-+                description: "Browse open sectors, inspect risk/loot rules, or switch the active sector preset (staff).".into(),
-+                cooldown_secs: 1,
-+                requires_confirm: false,
-+            },
-+        }
-+    }
-+}
-+#[async_trait]
-+impl CommandHandler for SectorCmd {
-+    fn spec(&self) -> &CommandSpec {
-+        &self.spec
-+    }
-+    async fn execute(
-+        &self,
-+        caller: &CommandCaller,
-+        parsed: &ParsedCommand,
-+        ctx: &CommandContext,
-+    ) -> CoreResult<CommandOutput> {
-+        let sub = parsed
-+            .args
-+            .first()
-+            .map(|s| s.to_ascii_lowercase())
-+            .unwrap_or_else(|| "list".into());
-+        let sector_cfg = ctx.server.sector_config().await;
-+        let sectors = ctx.server.list_sectors().await;
-+
-+        match sub.as_str() {
-+            "list" => {
-+                if sectors.is_empty() {
-+                    return Ok(CommandOutput::ok(vec![format!(
-+                        "Active sector: {} (tier {}, {:?}, {:.2}x loot). No presets loaded from sectors.toml.",
-+                        ctx.server.server_id(),
-+                        sector_cfg.sector_tier,
-+                        sector_cfg.zone_kind,
-+                        sector_cfg.loot_multiplier
-+                    )]));
-+                }
-+                let owned_items = match caller.account_id {
-+                    Some(id) => ctx.store.list_items(id, None).await.unwrap_or_default(),
-+                    None => Vec::new(),
-+                };
-+                let mut lines = vec![format!(
-+                    "Open Sectors (active preset: {}):",
-+                    sector_cfg
-+                        .sector_preset_id
-+                        .as_deref()
-+                        .unwrap_or(ctx.server.server_id())
-+                )];
-+                for s in &sectors {
-+                    let is_current = sector_cfg.sector_preset_id.as_deref() == Some(s.id.as_str());
-+                    let cur_tag = if is_current { " [CURRENT]" } else { "" };
-+                    let loss_pct = s
-+                        .death_carried_loss_pct
-+                        .unwrap_or(sector_cfg.death_carried_loss_pct);
-+                    let key_note = match &s.entry_key_item_id {
-+                        Some(k) => {
-+                            let has = owned_items.iter().any(|i| i.item_id == *k && i.quantity > 0);
-+                            if has || caller.source == crate::engine::CommandSource::Console {
-+                                format!(" | key: {k} [OK]")
-+                            } else {
-+                                format!(" | key: {k} [LOCKED]")
-+                            }
-+                        }
-+                        None => String::new(),
-+                    };
-+                    lines.push(format!(
-+                        "  {} (T{}, {:?}) — {:.2}x loot, {:.0}% carried loss{}{}",
-+                        s.id,
-+                        s.tier,
-+                        s.zone_kind,
-+                        s.loot_multiplier,
-+                        loss_pct * 100.0,
-+                        key_note,
-+                        cur_tag
-+                    ));
-+                }
-+                Ok(CommandOutput::ok(lines))
-+            }
-+            "info" => {
-+                let target_id = parsed
-+                    .args
-+                    .get(1)
-+                    .map(String::as_str)
-+                    .or(sector_cfg.sector_preset_id.as_deref());
-+                let Some(def) = target_id.and_then(|id| sectors.iter().find(|s| s.id == id)) else {
-+                    return Ok(CommandOutput::ok(vec![
-+                        format!("Sector: {} ({:?}, Tier {})", ctx.server.server_id(), sector_cfg.zone_kind, sector_cfg.sector_tier),
-+                        format!("  Loop Mode: {:?} | Loot: {:.2}x | Drop Chance: {:.0}%", sector_cfg.loop_mode, sector_cfg.loot_multiplier, sector_cfg.loot_drop_chance * 100.0),
-+                        format!("  Death Loss: {:.0}% carried, {:.0}% bag (Banked cash: 0% lost)", sector_cfg.death_carried_loss_pct * 100.0, sector_cfg.death_bag_loss_pct * 100.0),
-+                        format!("  Extract: ({:.0}, {:.0}) radius {:.0}m (require zone: {})", sector_cfg.extract_zone_x, sector_cfg.extract_zone_z, sector_cfg.extract_radius, sector_cfg.extract_require_zone),
-+                    ]));
-+                };
-+                let carried_loss = def
-+                    .death_carried_loss_pct
-+                    .unwrap_or(sector_cfg.death_carried_loss_pct);
-+                let bag_loss = def
-+                    .death_bag_loss_pct
-+                    .unwrap_or(sector_cfg.death_bag_loss_pct);
-+                Ok(CommandOutput::ok(vec![
-+                    format!("{} ({})", def.display_name, def.id),
-+                    format!("  {}", def.description),
-+                    format!("  Zone: {:?} | Tier: {} | Loot: {:.2}x ({:.0}% drop)", def.zone_kind, def.tier, def.loot_multiplier, def.loot_drop_chance * 100.0),
-+                    format!("  Death Loss: {:.0}% carried, {:.0}% bag (Banked cash: 0% lost)", carried_loss * 100.0, bag_loss * 100.0),
-+                    format!("  Entry Keycard: {}", def.entry_key_item_id.as_deref().unwrap_or("none")),
-+                ]))
-+            }
-+            "set" | "switch" => {
-+                if caller.source != crate::engine::CommandSource::Console {
-+                    let actor_id = caller
-+                        .account_id
-+                        .ok_or_else(|| CoreError::Forbidden("server.config".into()))?;
-+                    let assigns = ctx.store.list_player_ranks(actor_id).await?;
-+                    let reg = ctx.ranks.read().await;
-+                    if !reg.has_permission(
-+                        &assigns,
-+                        "server.config",
-+                        chrono::Utc::now(),
-+                        ctx.server.server_id(),
-+                    ) {
-+                        return Err(CoreError::Forbidden("server.config".into()));
-+                    }
-+                }
-+                let preset_id = parsed
-+                    .args
-+                    .get(1)
-+                    .ok_or_else(|| CoreError::Validation("usage: /sector set <preset_id>".into()))?;
-+                let summary = ctx.server.switch_sector_preset(preset_id).await?;
-+                Ok(CommandOutput::ok(vec![summary]))
-+            }
-+            _ => Err(CoreError::Validation(self.spec.usage.clone())),
-+        }
-+    }
-+}
-+
-+// --- /respawn ---
-+struct RespawnCmd {
-+    spec: CommandSpec,
-+}
-+impl RespawnCmd {
-+    fn new() -> Self {
-+        Self {
-+            spec: CommandSpec {
-+                name: "respawn".into(),
-+                aliases: vec![],
-+                category: CommandCategory::Gameplay,
-+                permission: None,
-+                usage: "/respawn".into(),
-+                description: "Respawn at the sector entry point if downed.".into(),
-+                cooldown_secs: 5,
-+                requires_confirm: false,
-+            },
-+        }
-+    }
-+}
-+#[async_trait]
-+impl CommandHandler for RespawnCmd {
-+    fn spec(&self) -> &CommandSpec {
-+        &self.spec
-+    }
-+    async fn execute(
-+        &self,
-+        caller: &CommandCaller,
-+        _parsed: &ParsedCommand,
-+        ctx: &CommandContext,
-+    ) -> CoreResult<CommandOutput> {
-+        let actor_id = caller
-+            .account_id
-+            .ok_or_else(|| CoreError::Validation("console cannot respawn".into()))?;
-+        let snap = ctx.server.world_snapshot().await;
-+        if let Some(p) = snap.players.iter().find(|p| p.account_id == actor_id) {
-+            if p.alive {
-+                return Ok(CommandOutput::ok(vec!["You are already alive.".into()]));
-+            }
-+        }
-+        if ctx.server.revive_player(actor_id).await {
-+            Ok(CommandOutput::ok(vec!["Respawned at sector entry with full HP.".into()]))
-+        } else {
-+            Err(CoreError::Validation("you are not currently spawned in this sector".into()))
-+        }
-+    }
-+}
-+
- #[cfg(test)]
- mod tests {
-     use super::*;
-@@ -3303,6 +3518,10 @@ mod tests {
-                 sector_tier: 1,
-                 loot_multiplier: 1.0,
+@@ -3110,7 +3093,7 @@ impl CommandHandler for CrateCmd {
+         parsed: &ParsedCommand,
+         ctx: &CommandContext,
+     ) -> CoreResult<CommandOutput> {
+-        let (actor_id, _) = require_player_and_sector(caller, ctx).await?;
++        let (actor_id, sector) = require_player_and_sector(caller, ctx).await?;
+         let sub = parsed
+             .args
+             .first()
+@@ -3140,7 +3123,7 @@ impl CommandHandler for CrateCmd {
+                     .ok_or_else(|| CoreError::Validation("usage: /crate claim <crate_id>".into()))?;
+                 let msg = ctx
+                     .server
+-                    .claim_supply_crate(actor_id, crate_id, 12.0)
++                    .claim_supply_crate(actor_id, crate_id, sector.supply_crate_claim_distance)
+                     .await?;
+                 Ok(CommandOutput::ok(vec![msg]))
+             }
+@@ -3366,7 +3349,7 @@ impl CommandHandler for SectorCmd {
+                         format!("Sector: {} ({:?}, Tier {})", ctx.server.server_id(), sector_cfg.zone_kind, sector_cfg.sector_tier),
+                         format!("  Loop Mode: {:?} | Loot: {:.2}x | Drop Chance: {:.0}%", sector_cfg.loop_mode, sector_cfg.loot_multiplier, sector_cfg.loot_drop_chance * 100.0),
+                         format!("  Death Loss: {:.0}% carried, {:.0}% bag (Banked cash: 0% lost)", sector_cfg.death_carried_loss_pct * 100.0, sector_cfg.death_bag_loss_pct * 100.0),
+-                        format!("  Extract: ({:.0}, {:.0}) radius {:.0}m (require zone: {})", sector_cfg.extract_zone_x, sector_cfg.extract_zone_z, sector_cfg.extract_radius, sector_cfg.extract_require_zone),
++                        format!("  Supply Crate Claim Range: {:.0}m", sector_cfg.supply_crate_claim_distance),
+                     ]));
+                 };
+                 let carried_loss = def
+@@ -3520,8 +3503,6 @@ mod tests {
                  supply_crates: vec![],
-+                open_sector_mode: true,
-+                threat_level: 1,
-+                extract_zone: zs_core::Vec3::new(22.0, 0.0, -22.0),
-+                extract_radius: 8.0,
+                 open_sector_mode: true,
+                 threat_level: 1,
+-                extract_zone: zs_core::Vec3::new(22.0, 0.0, -22.0),
+-                extract_radius: 8.0,
              }
          }
          async fn reload_content(&self) -> CoreResult<String> {
-diff --git a/crates/zs-commands/src/runtime.rs b/crates/zs-commands/src/runtime.rs
-index 7595716..206339a 100644
---- a/crates/zs-commands/src/runtime.rs
-+++ b/crates/zs-commands/src/runtime.rs
-@@ -55,4 +55,15 @@ pub trait ServerControlBridge: Send + Sync {
-     async fn list_supply_crates(&self) -> Vec<zs_zombie::SupplyCrateState> {
-         Vec::new()
-     }
-+    async fn list_sectors(&self) -> Vec<zs_core::SectorDefinition> {
-+        Vec::new()
-+    }
-+    async fn switch_sector_preset(&self, _preset_id: &str) -> CoreResult<String> {
-+        Err(zs_core::CoreError::Validation(
-+            "sector switching unavailable on this bridge".into(),
-+        ))
-+    }
-+    async fn revive_player(&self, _account_id: AccountId) -> bool {
-+        false
-+    }
- }
 diff --git a/crates/zs-commands/tests/rank_commands.rs b/crates/zs-commands/tests/rank_commands.rs
-index 31eef1c..bf8119e 100644
+index bf8119e..0a4d07b 100644
 --- a/crates/zs-commands/tests/rank_commands.rs
 +++ b/crates/zs-commands/tests/rank_commands.rs
-@@ -61,6 +61,10 @@ impl ServerControlBridge for Bridge {
-             sector_tier: 1,
-             loot_multiplier: 1.0,
+@@ -63,8 +63,6 @@ impl ServerControlBridge for Bridge {
              supply_crates: vec![],
-+            open_sector_mode: true,
-+            threat_level: 1,
-+            extract_zone: zs_core::Vec3::new(22.0, 0.0, -22.0),
-+            extract_radius: 8.0,
+             open_sector_mode: true,
+             threat_level: 1,
+-            extract_zone: zs_core::Vec3::new(22.0, 0.0, -22.0),
+-            extract_radius: 8.0,
          }
      }
      async fn reload_content(&self) -> CoreResult<String> {
 diff --git a/crates/zs-core/src/config.rs b/crates/zs-core/src/config.rs
-index 46d276a..dab2161 100644
+index dab2161..29685a3 100644
 --- a/crates/zs-core/src/config.rs
 +++ b/crates/zs-core/src/config.rs
-@@ -5,11 +5,20 @@ use std::path::Path;
- #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
- #[serde(rename_all = "snake_case")]
- pub enum GameMode {
-+    OpenSector,
-     OutbreakSurvival,
-     SectorDefense,
-     BlackoutExtraction,
+@@ -169,14 +169,8 @@ fn default_open_sector_respawn_interval_secs() -> u32 {
+ fn default_open_sector_surge_interval_secs() -> u32 {
+     120
  }
- 
-+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-+#[serde(rename_all = "snake_case")]
-+pub enum SectorLoopMode {
-+    #[default]
-+    OpenSector,
-+    Waves,
-+}
-+
- #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
- #[serde(rename_all = "snake_case")]
- pub enum DifficultyPreset {
-@@ -148,6 +157,27 @@ fn default_supply_crate_cash_max() -> i64 {
- fn default_max_weapon_mods() -> usize {
-     3
+-fn default_extract_zone_x() -> f32 {
+-    22.0
+-}
+-fn default_extract_zone_z() -> f32 {
+-    -22.0
+-}
+-fn default_extract_radius() -> f32 {
+-    8.0
++fn default_supply_crate_claim_distance() -> f32 {
++    12.0
  }
-+fn default_loop_mode() -> SectorLoopMode {
-+    SectorLoopMode::OpenSector
-+}
-+fn default_open_sector_target_zombies() -> usize {
-+    10
-+}
-+fn default_open_sector_respawn_interval_secs() -> u32 {
-+    6
-+}
-+fn default_open_sector_surge_interval_secs() -> u32 {
-+    120
-+}
-+fn default_extract_zone_x() -> f32 {
-+    22.0
-+}
-+fn default_extract_zone_z() -> f32 {
-+    -22.0
-+}
-+fn default_extract_radius() -> f32 {
-+    8.0
-+}
  
  #[derive(Debug, Clone, Serialize, Deserialize)]
- pub struct SectorConfig {
-@@ -211,6 +241,29 @@ pub struct SectorConfig {
-     pub supply_crate_cash_max: i64,
-     #[serde(default = "default_max_weapon_mods")]
-     pub max_weapon_mods: usize,
-+    /// Primary gameplay loop: `open_sector` (continuous roaming, crates, threats, extraction)
-+    /// or `waves` (classic wave survival).
-+    #[serde(default = "default_loop_mode")]
-+    pub loop_mode: SectorLoopMode,
-+    /// Base active infected kept roaming per open sector (scales with players and tier).
-+    #[serde(default = "default_open_sector_target_zombies")]
-+    pub open_sector_target_zombies: usize,
-+    /// Seconds between roaming patrol replenishment checks in open-sector mode.
-+    #[serde(default = "default_open_sector_respawn_interval_secs")]
-+    pub open_sector_respawn_interval_secs: u32,
-+    /// Seconds between escalating threat surges / boss spawns in open-sector mode.
-+    #[serde(default = "default_open_sector_surge_interval_secs")]
-+    pub open_sector_surge_interval_secs: u32,
-+    /// When true, `/extract` in a quarantine sector requires standing inside `extract_radius`
-+    /// of `(extract_zone_x, extract_zone_z)`. When false, players can extract anywhere safe.
-+    #[serde(default)]
-+    pub extract_require_zone: bool,
-+    #[serde(default = "default_extract_zone_x")]
-+    pub extract_zone_x: f32,
-+    #[serde(default = "default_extract_zone_z")]
-+    pub extract_zone_z: f32,
-+    #[serde(default = "default_extract_radius")]
-+    pub extract_radius: f32,
+@@ -254,16 +248,9 @@ pub struct SectorConfig {
+     /// Seconds between escalating threat surges / boss spawns in open-sector mode.
+     #[serde(default = "default_open_sector_surge_interval_secs")]
+     pub open_sector_surge_interval_secs: u32,
+-    /// When true, `/extract` in a quarantine sector requires standing inside `extract_radius`
+-    /// of `(extract_zone_x, extract_zone_z)`. When false, players can extract anywhere safe.
+-    #[serde(default)]
+-    pub extract_require_zone: bool,
+-    #[serde(default = "default_extract_zone_x")]
+-    pub extract_zone_x: f32,
+-    #[serde(default = "default_extract_zone_z")]
+-    pub extract_zone_z: f32,
+-    #[serde(default = "default_extract_radius")]
+-    pub extract_radius: f32,
++    /// Maximum distance in meters from which a player can claim a supply crate.
++    #[serde(default = "default_supply_crate_claim_distance")]
++    pub supply_crate_claim_distance: f32,
  }
  
  impl Default for SectorConfig {
-@@ -244,6 +297,14 @@ impl Default for SectorConfig {
-             supply_crate_cash_min: 40,
-             supply_crate_cash_max: 140,
-             max_weapon_mods: 3,
-+            loop_mode: SectorLoopMode::OpenSector,
-+            open_sector_target_zombies: 10,
-+            open_sector_respawn_interval_secs: 6,
-+            open_sector_surge_interval_secs: 120,
-+            extract_require_zone: false,
-+            extract_zone_x: 22.0,
-+            extract_zone_z: -22.0,
-+            extract_radius: 8.0,
+@@ -301,10 +288,7 @@ impl Default for SectorConfig {
+             open_sector_target_zombies: 10,
+             open_sector_respawn_interval_secs: 6,
+             open_sector_surge_interval_secs: 120,
+-            extract_require_zone: false,
+-            extract_zone_x: 22.0,
+-            extract_zone_z: -22.0,
+-            extract_radius: 8.0,
++            supply_crate_claim_distance: 12.0,
          }
      }
  }
-@@ -340,7 +401,7 @@ impl Default for ServerConfig {
-             server_id: "sector-01-alpha".to_string(),
-             display_name: "SECTOR-01 // CONTAINMENT ALPHA".to_string(),
-             region: "eu-west".to_string(),
--            mode: GameMode::OutbreakSurvival,
-+            mode: GameMode::OpenSector,
-             map_name: "quarantine_yard_04".to_string(),
-             max_players: 32,
-             tick_rate_hz: 20,
-@@ -432,6 +493,16 @@ impl ServerConfig {
+@@ -493,9 +477,11 @@ impl ServerConfig {
                  "sector.market_fee_pct must be between 0.0 and 0.5".into(),
              ));
          }
-+        if !self.sector.extract_radius.is_finite() || self.sector.extract_radius <= 0.0 {
-+            return Err(CoreError::Config(
-+                "sector.extract_radius must be greater than 0".into(),
-+            ));
-+        }
-+        if self.sector.open_sector_target_zombies == 0 {
-+            return Err(CoreError::Config(
-+                "sector.open_sector_target_zombies must be at least 1".into(),
-+            ));
-+        }
-         Ok(())
-     }
- }
-diff --git a/crates/zs-core/src/content.rs b/crates/zs-core/src/content.rs
-index 2705420..9b630db 100644
---- a/crates/zs-core/src/content.rs
-+++ b/crates/zs-core/src/content.rs
-@@ -330,6 +330,12 @@ pub struct SectorDefinition {
-     #[serde(default)]
-     pub entry_key_item_id: Option<String>,
-     #[serde(default)]
-+    pub death_carried_loss_pct: Option<f32>,
-+    #[serde(default)]
-+    pub death_bag_loss_pct: Option<f32>,
-+    #[serde(default)]
-+    pub target_active_zombies: Option<usize>,
-+    #[serde(default)]
-     pub description: String,
- }
- 
-@@ -465,6 +471,30 @@ impl ContentPack {
-                     )));
-                 }
-             }
-+            if let Some(pct) = sector.death_carried_loss_pct {
-+                if !pct.is_finite() || !(0.0..=1.0).contains(&pct) {
-+                    return Err(CoreError::Config(format!(
-+                        "sector `{}` death_carried_loss_pct must be between 0.0 and 1.0",
-+                        sector.id
-+                    )));
-+                }
-+            }
-+            if let Some(pct) = sector.death_bag_loss_pct {
-+                if !pct.is_finite() || !(0.0..=1.0).contains(&pct) {
-+                    return Err(CoreError::Config(format!(
-+                        "sector `{}` death_bag_loss_pct must be between 0.0 and 1.0",
-+                        sector.id
-+                    )));
-+                }
-+            }
-+            if let Some(cap) = sector.target_active_zombies {
-+                if cap == 0 {
-+                    return Err(CoreError::Config(format!(
-+                        "sector `{}` target_active_zombies must be at least 1",
-+                        sector.id
-+                    )));
-+                }
-+            }
+-        if !self.sector.extract_radius.is_finite() || self.sector.extract_radius <= 0.0 {
++        if !self.sector.supply_crate_claim_distance.is_finite()
++            || self.sector.supply_crate_claim_distance <= 0.0
++        {
+             return Err(CoreError::Config(
+-                "sector.extract_radius must be greater than 0".into(),
++                "sector.supply_crate_claim_distance must be greater than 0".into(),
+             ));
          }
-         Ok(())
-     }
-diff --git a/crates/zs-core/src/lib.rs b/crates/zs-core/src/lib.rs
-index 4d26294..84aa787 100644
---- a/crates/zs-core/src/lib.rs
-+++ b/crates/zs-core/src/lib.rs
-@@ -6,8 +6,8 @@ pub mod types;
- 
- pub use config::{
-     AdminAccountConfig, AdminConfig, DatabaseBackend, DatabaseConfig, DeathPenaltyMode,
--    DifficultyPreset, GameMode, GameplayConfig, NetworkConfig, SectorConfig, ServerConfig,
--    ZoneKind,
-+    DifficultyPreset, GameMode, GameplayConfig, NetworkConfig, SectorConfig, SectorLoopMode,
-+    ServerConfig, ZoneKind,
- };
- pub use content::{
-     ContentPack, EffectiveLoadoutStats, ItemCategory, ItemDefinition, ItemModifiers,
+         if self.sector.open_sector_target_zombies == 0 {
 diff --git a/crates/zs-network/src/host.rs b/crates/zs-network/src/host.rs
-index 36f06ed..debe500 100644
+index debe500..9fac7e3 100644
 --- a/crates/zs-network/src/host.rs
 +++ b/crates/zs-network/src/host.rs
-@@ -188,11 +188,7 @@ impl GameServerHost {
-         let mut config = config;
-         if let Some(preset_id) = config.sector.sector_preset_id.clone() {
-             if let Some(preset) = content.sectors.get(&preset_id) {
--                config.sector.zone_kind = preset.zone_kind;
--                config.sector.sector_tier = preset.tier;
--                config.sector.loot_multiplier = preset.loot_multiplier;
--                config.sector.loot_drop_chance = preset.loot_drop_chance;
--                config.sector.entry_key_item_id = preset.entry_key_item_id.clone();
-+                apply_sector_preset(&mut config.sector, preset);
-             }
-         }
- 
-@@ -211,6 +207,7 @@ impl GameServerHost {
-         world.max_supply_crates = config.sector.max_supply_crates;
-         world.supply_crate_spawn_interval_secs =
-             config.sector.supply_crate_spawn_interval_secs as f32;
-+        sync_world_open_sector(&mut world, &config.sector);
- 
-         let rate_limiter = TokenBucket::new(
-             config.network.rate_limit_per_sec,
-@@ -1628,17 +1625,28 @@ impl GameServerHost {
-                         world.step(dt_secs, &content)
-                     };
- 
-+                    let (loop_mode_open, surge_loot_mult) = {
-+                        let cfg = self.config.read().await;
-+                        (
-+                            cfg.sector.loop_mode == zs_core::SectorLoopMode::OpenSector,
-+                            cfg.sector.loot_multiplier,
-+                        )
-+                    };
-+
-                     if let Some((wave, event, warnings)) = events.wave_started {
-                         let _ = self.broadcast_tx.send(ServerMessage::HiveAlert { wave, event, warnings });
-                     }
- 
-                     if let Some(failed_wave) = events.squad_wiped {
--                        let intermission_secs = self.config.read().await.gameplay.intermission_secs;
-+                        let msg = if loop_mode_open {
-+                            format!("Sector overrun at Threat Level {failed_wave}. Squad redeploying at entry.")
-+                        } else {
-+                            let intermission_secs = self.config.read().await.gameplay.intermission_secs;
-+                            format!("Squad wiped on Wave #{failed_wave}. Retrying in {intermission_secs}s.")
-+                        };
-                         let _ = self.broadcast_tx.send(ServerMessage::Announcement {
--                            actor: "SYSTEM".into(),
--                            message: format!(
--                                "Squad wiped on Wave #{failed_wave}. Retrying in {intermission_secs}s."
--                            ),
-+                            actor: "SECTOR".into(),
-+                            message: msg,
-                         });
-                     }
- 
-@@ -1652,12 +1660,34 @@ impl GameServerHost {
-                                 cfg.gameplay.global_xp_multiplier,
-                             )
-                         };
-+                        let bonus_cash = ((60.0 + (wave as f32) * 20.0) * surge_loot_mult).round() as i64;
-+                        let clear_msg = if loop_mode_open {
-+                            format!("Threat Level {wave} survived! +${bonus_cash} carried hazard pay — extract anytime with /extract.")
-+                        } else {
-+                            format!("Wave #{wave} cleared! Next wave in {intermission_secs}s.")
-+                        };
-                         let _ = self.broadcast_tx.send(ServerMessage::Announcement {
--                            actor: "SYSTEM".into(),
--                            message: format!(
--                                "Wave #{wave} cleared! Next wave in {intermission_secs}s."
--                            ),
-+                            actor: if loop_mode_open { "SECTOR".into() } else { "SYSTEM".into() },
-+                            message: clear_msg,
-                         });
-+                        if loop_mode_open && bonus_cash > 0 {
-+                            for pid in &survivors {
-+                                if let Err(e) = self
-+                                    .store
-+                                    .adjust_currency(
-+                                        Uuid::now_v7(),
-+                                        *pid,
-+                                        &server_id,
-+                                        CurrencySource::KillDrop,
-+                                        0,
-+                                        bonus_cash,
-+                                    )
-+                                    .await
-+                                {
-+                                    tracing::warn!(%pid, "failed to award sector survival bonus: {e}");
-+                                }
-+                            }
-+                        }
-                         let (granted, mult) = self.progression.calculate_wave_reward(
-                             wave,
-                             event_xp,
-@@ -1736,7 +1766,7 @@ impl GameServerHost {
-                                     .iter()
-                                     .map(|(inst, _, qty)| (*inst, *qty))
-                                     .collect();
--                                if self
-+                                match self
-                                     .store
-                                     .apply_death_penalty(
-                                         dead_id,
-@@ -1747,9 +1777,15 @@ impl GameServerHost {
-                                         durability_loss,
-                                     )
-                                     .await
--                                    .is_ok()
-                                 {
-+                                    Err(e) => {
-+                                        tracing::warn!(%dead_id, "failed to apply sector death penalty: {e}");
+@@ -1232,18 +1232,34 @@ impl GameServerHost {
+                                 } else {
+                                     CurrencySource::KillDrop
+                                 };
+-                                let applied = self
+-                                    .store
+-                                    .adjust_currency(
+-                                        hit_outcome.event_id,
+-                                        account_id,
+-                                        &server_id,
+-                                        src,
+-                                        0,
+-                                        cash,
+-                                    )
+-                                    .await
+-                                    .unwrap_or(false);
++                                let applied = if cash > 0 {
++                                    match self
++                                        .store
++                                        .adjust_currency(
++                                            hit_outcome.event_id,
++                                            account_id,
++                                            &server_id,
++                                            src,
++                                            0,
++                                            cash,
++                                        )
++                                        .await
++                                    {
++                                        Ok(ok) => ok,
++                                        Err(e) => {
++                                            tracing::warn!(
++                                                error = %e,
++                                                %account_id,
++                                                server_id = %server_id,
++                                                cash,
++                                                "failed to persist kill cash drop"
++                                            );
++                                            false
++                                        }
 +                                    }
-+                                    Ok(()) => {
-                                     self.refresh_player_loadout(dead_id).await;
-+                                    if sector_cfg.loop_mode == zs_core::SectorLoopMode::OpenSector {
-+                                        self.world.write().await.revive_player(dead_id, Vec3::new(0.0, 0.0, 0.0));
-+                                    }
-                                     let lost_summary = if lost_items.is_empty() {
-                                         "0 bag items".to_string()
++                                } else {
++                                    false
++                                };
+                                 let updated_wallet = if applied {
+                                     self.store
+                                         .get_wallet(
+@@ -1291,7 +1307,7 @@ impl GameServerHost {
+                                         .iter()
+                                         .any(|i| i.item_id == def.id && i.quantity < def.max_stack);
+                                     if can_stack || (bag.len() as u32) < bag_slots {
+-                                        if self
++                                        match self
+                                             .store
+                                             .add_item(
+                                                 account_id,
+@@ -1302,20 +1318,29 @@ impl GameServerHost {
+                                                 def.max_stack,
+                                             )
+                                             .await
+-                                            .is_ok()
+                                         {
+-                                            let loot_msg = format!(
+-                                                "Looted {qty}x {} (+${cash} carried)",
+-                                                def.display_name
+-                                            );
+-                                            notice = Some(loot_msg);
+-                                            loot_event = Some(ServerMessage::LootDrop {
+-                                                item_id: def.id.clone(),
+-                                                display_name: def.display_name.clone(),
+-                                                quantity: qty,
+-                                                cash_awarded: cash,
+-                                                bag_full: false,
+-                                            });
++                                            Ok(_) => {
++                                                let loot_msg = format!(
++                                                    "Looted {qty}x {} (+${cash} carried)",
++                                                    def.display_name
++                                                );
++                                                notice = Some(loot_msg);
++                                                loot_event = Some(ServerMessage::LootDrop {
++                                                    item_id: def.id.clone(),
++                                                    display_name: def.display_name.clone(),
++                                                    quantity: qty,
++                                                    cash_awarded: cash,
++                                                    bag_full: false,
++                                                });
++                                            }
++                                            Err(e) => {
++                                                tracing::warn!(
++                                                    error = %e,
++                                                    %account_id,
++                                                    item_id = %def.id,
++                                                    "failed to persist kill loot drop"
++                                                );
++                                            }
+                                         }
                                      } else {
-@@ -1786,6 +1822,7 @@ impl GameServerHost {
-                                             message: msg,
-                                         });
-                                     }
-+                                    }
-                                 }
-                             }
-                         }
-@@ -2056,11 +2093,7 @@ impl ServerControlBridge for GameServerHost {
-             let mut cfg = self.config.write().await;
-             if let Some(preset_id) = cfg.sector.sector_preset_id.clone() {
-                 if let Some(preset) = new_pack.sectors.get(&preset_id) {
--                    cfg.sector.zone_kind = preset.zone_kind;
--                    cfg.sector.sector_tier = preset.tier;
--                    cfg.sector.loot_multiplier = preset.loot_multiplier;
--                    cfg.sector.loot_drop_chance = preset.loot_drop_chance;
--                    cfg.sector.entry_key_item_id = preset.entry_key_item_id.clone();
-+                    apply_sector_preset(&mut cfg.sector, preset);
+                                         notice = Some(format!(
+@@ -1470,8 +1495,9 @@ impl GameServerHost {
                  }
              }
-             cfg.sector.clone()
-@@ -2079,6 +2112,7 @@ impl ServerControlBridge for GameServerHost {
-             world.max_supply_crates = sector_snap.max_supply_crates;
-             world.supply_crate_spawn_interval_secs =
-                 sector_snap.supply_crate_spawn_interval_secs as f32;
-+            sync_world_open_sector(&mut world, &sector_snap);
+             ClientMessage::ClaimCrate { crate_id } => {
++                let max_distance = self.config.read().await.sector.supply_crate_claim_distance;
+                 match self
+-                    .claim_supply_crate_for_player(account_id, crate_id, 12.0)
++                    .claim_supply_crate_for_player(account_id, crate_id, max_distance)
+                     .await
+                 {
+                     Ok(msg) => Some(msg),
+@@ -1662,7 +1688,7 @@ impl GameServerHost {
+                         };
+                         let bonus_cash = ((60.0 + (wave as f32) * 20.0) * surge_loot_mult).round() as i64;
+                         let clear_msg = if loop_mode_open {
+-                            format!("Threat Level {wave} survived! +${bonus_cash} carried hazard pay — extract anytime with /extract.")
++                            format!("Threat Level {wave} survived! +${bonus_cash} carried hazard pay — bank anytime with /bank or /extract.")
+                         } else {
+                             format!("Wave #{wave} cleared! Next wave in {intermission_secs}s.")
+                         };
+@@ -1899,17 +1925,29 @@ impl GameServerHost {
+         };
+         let cash = ((base_cash as f32) * sector_cfg.loot_multiplier.max(0.1)).round() as i64;
+ 
+-        let _applied = self
+-            .store
+-            .adjust_currency(
+-                event_id,
+-                account_id,
+-                &server_id,
+-                CurrencySource::SupplyCrate,
+-                0,
+-                cash,
+-            )
+-            .await?;
++        let applied = if cash > 0 {
++            match self
++                .store
++                .adjust_currency(
++                    event_id,
++                    account_id,
++                    &server_id,
++                    CurrencySource::SupplyCrate,
++                    0,
++                    cash,
++                )
++                .await
++            {
++                Ok(ok) => ok,
++                Err(e) => {
++                    // Put the crate back so players never lose loot on a database error.
++                    self.world.write().await.restore_supply_crate(claimed);
++                    return Err(e);
++                }
++            }
++        } else {
++            false
++        };
+         let wallet = self
+             .store
+             .get_wallet(
+@@ -1946,7 +1984,7 @@ impl GameServerHost {
+                 .iter()
+                 .any(|i| i.item_id == def.id && i.quantity < def.max_stack);
+             if can_stack || (bag.len() as u32) < bag_slots {
+-                if self
++                match self
+                     .store
+                     .add_item(
+                         account_id,
+@@ -1957,27 +1995,40 @@ impl GameServerHost {
+                         def.max_stack,
+                     )
+                     .await
+-                    .is_ok()
+                 {
+-                    granted_item_id = Some(def.id);
+-                    granted_qty = qty;
++                    Ok(_) => {
++                        granted_item_id = Some(def.id);
++                        granted_qty = qty;
++                    }
++                    Err(e) => {
++                        tracing::warn!(
++                            error = %e,
++                            %account_id,
++                            crate_id = claimed.crate_id,
++                            item_id = %def.id,
++                            "failed to persist supply crate item drop"
++                        );
++                    }
+                 }
+             }
          }
  
-         let online_ids: Vec<AccountId> = self.sessions.read().await.keys().copied().collect();
-@@ -2153,4 +2187,99 @@ impl ServerControlBridge for GameServerHost {
-             .cloned()
-             .collect()
-     }
-+
-+    async fn list_sectors(&self) -> Vec<zs_core::SectorDefinition> {
-+        let mut sectors: Vec<_> = self.content.read().await.sectors.values().cloned().collect();
-+        sectors.sort_by(|a, b| a.tier.cmp(&b.tier).then(a.id.cmp(&b.id)));
-+        sectors
-+    }
-+
-+    async fn switch_sector_preset(&self, preset_id: &str) -> CoreResult<String> {
-+        let preset = self
-+            .content
-+            .read()
-+            .await
-+            .sectors
-+            .get(preset_id.trim())
-+            .cloned()
-+            .ok_or_else(|| CoreError::NotFound(format!("unknown sector preset `{preset_id}`")))?;
-+
-+        let sector_snap = {
-+            let mut cfg = self.config.write().await;
-+            cfg.sector.sector_preset_id = Some(preset.id.clone());
-+            apply_sector_preset(&mut cfg.sector, &preset);
-+            cfg.sector.clone()
-+        };
-+
-+        {
-+            let mut world = self.world.write().await;
-+            world.safe_zone = sector_snap.enabled && sector_snap.zone_kind == ZoneKind::SafeZone;
-+            world.sector_tier = sector_snap.sector_tier;
-+            world.loot_multiplier = sector_snap.loot_multiplier;
-+            world.bio_fog_dps = sector_snap.bio_fog_dps;
-+            world.supply_crates_enabled =
-+                sector_snap.enabled && sector_snap.supply_crates_enabled && !world.safe_zone;
-+            world.max_supply_crates = sector_snap.max_supply_crates;
-+            world.supply_crate_spawn_interval_secs =
-+                sector_snap.supply_crate_spawn_interval_secs as f32;
-+            sync_world_open_sector(&mut world, &sector_snap);
-+            if world.safe_zone {
-+                world.zombies.clear();
-+                world.pending_spawn_queue.clear();
-+                world.phase = zs_zombie::WavePhase::Lobby;
+-        if let Some(sess) = self.sessions.read().await.get(&account_id).cloned() {
+-            let _ = sess.tx.try_send(ServerMessage::WalletUpdate {
+-                banked_cash: wallet.banked_cash,
+-                carried_cash: wallet.carried_cash,
+-                delta_banked: 0,
+-                delta_carried: cash,
+-                reason: "supply_crate".into(),
+-            });
++        let cash_awarded = if applied { cash } else { 0 };
++        if applied {
++            if let Some(sess) = self.sessions.read().await.get(&account_id).cloned() {
++                let _ = sess.tx.try_send(ServerMessage::WalletUpdate {
++                    banked_cash: wallet.banked_cash,
++                    carried_cash: wallet.carried_cash,
++                    delta_banked: 0,
++                    delta_carried: cash_awarded,
++                    reason: "supply_crate".into(),
++                });
 +            }
-+        }
-+
-+        let online_ids: Vec<AccountId> = self.sessions.read().await.keys().copied().collect();
-+        for id in online_ids {
-+            self.refresh_player_loadout(id).await;
-+        }
-+
-+        let msg = format!(
-+            "Sector switched to {} ({:?}, Tier {}, {:.2}x loot, {:.0}% carried loss).",
-+            preset.display_name,
-+            preset.zone_kind,
-+            preset.tier,
-+            preset.loot_multiplier,
-+            sector_snap.death_carried_loss_pct * 100.0
-+        );
-+        let _ = self.broadcast_tx.send(ServerMessage::Announcement {
-+            actor: "SECTOR".into(),
-+            message: msg.clone(),
-+        });
-+        Ok(msg)
-+    }
-+
-+    async fn revive_player(&self, account_id: AccountId) -> bool {
-+        self.world
-+            .write()
-+            .await
-+            .revive_player(account_id, Vec3::new(0.0, 0.0, 0.0))
-+    }
-+}
-+
-+fn apply_sector_preset(cfg: &mut zs_core::SectorConfig, preset: &zs_core::SectorDefinition) {
-+    cfg.zone_kind = preset.zone_kind;
-+    cfg.sector_tier = preset.tier;
-+    cfg.loot_multiplier = preset.loot_multiplier;
-+    cfg.loot_drop_chance = preset.loot_drop_chance;
-+    cfg.entry_key_item_id = preset.entry_key_item_id.clone();
-+    if let Some(pct) = preset.death_carried_loss_pct {
-+        cfg.death_carried_loss_pct = pct;
-+    }
-+    if let Some(pct) = preset.death_bag_loss_pct {
-+        cfg.death_bag_loss_pct = pct;
-+    }
-+    if let Some(cap) = preset.target_active_zombies {
-+        cfg.open_sector_target_zombies = cap;
-+    }
-+}
-+
-+fn sync_world_open_sector(world: &mut ZombieWorld, sector: &zs_core::SectorConfig) {
-+    world.open_sector_mode = sector.loop_mode == zs_core::SectorLoopMode::OpenSector;
-+    world.target_active_zombies = sector.open_sector_target_zombies.max(1);
-+    world.respawn_interval_secs = sector.open_sector_respawn_interval_secs.max(2) as f32;
-+    world.surge_interval_secs = sector.open_sector_surge_interval_secs.max(30) as f32;
-+    world.extract_zone = Vec3::new(sector.extract_zone_x, 0.0, sector.extract_zone_z);
-+    world.extract_radius = sector.extract_radius.max(1.0);
+         }
+ 
+         Ok(ServerMessage::CrateClaimed {
+             crate_id: claimed.crate_id,
+-            cash_awarded: cash,
++            cash_awarded,
+             item_id: granted_item_id,
+             quantity: granted_qty,
+         })
+@@ -2280,6 +2331,4 @@ fn sync_world_open_sector(world: &mut ZombieWorld, sector: &zs_core::SectorConfi
+     world.target_active_zombies = sector.open_sector_target_zombies.max(1);
+     world.respawn_interval_secs = sector.open_sector_respawn_interval_secs.max(2) as f32;
+     world.surge_interval_secs = sector.open_sector_surge_interval_secs.max(30) as f32;
+-    world.extract_zone = Vec3::new(sector.extract_zone_x, 0.0, sector.extract_zone_z);
+-    world.extract_radius = sector.extract_radius.max(1.0);
  }
 diff --git a/crates/zs-network/src/http_ws.rs b/crates/zs-network/src/http_ws.rs
-index 1dc1101..e08ed57 100644
+index e08ed57..6e830e8 100644
 --- a/crates/zs-network/src/http_ws.rs
 +++ b/crates/zs-network/src/http_ws.rs
-@@ -266,6 +266,12 @@ fn sector_json(sector: &zs_core::SectorConfig) -> serde_json::Value {
-         "loot_multiplier": sector.loot_multiplier,
-         "loot_drop_chance": sector.loot_drop_chance,
-         "death_penalty_mode": sector.death_penalty_mode,
-+        "death_carried_loss_pct": sector.death_carried_loss_pct,
-+        "death_bag_loss_pct": sector.death_bag_loss_pct,
-+        "base_bag_slots": sector.base_bag_slots,
-+        "base_stash_slots": sector.base_stash_slots,
-+        "repair_cost_per_point": sector.repair_cost_per_point,
-+        "market_fee_pct": sector.market_fee_pct,
-         "entry_key_item_id": sector.entry_key_item_id,
-         "supply_crates_enabled": sector.supply_crates_enabled,
-         "allow_trade": sector.allow_trade,
-@@ -273,6 +279,12 @@ fn sector_json(sector: &zs_core::SectorConfig) -> serde_json::Value {
-         "max_weapon_mods": sector.max_weapon_mods,
-         "bio_fog_dps": sector.bio_fog_dps,
+@@ -281,10 +281,7 @@ fn sector_json(sector: &zs_core::SectorConfig) -> serde_json::Value {
          "bio_filter_duration_secs": sector.bio_filter_duration_secs,
-+        "loop_mode": sector.loop_mode,
-+        "open_sector_target_zombies": sector.open_sector_target_zombies,
-+        "extract_require_zone": sector.extract_require_zone,
-+        "extract_zone_x": sector.extract_zone_x,
-+        "extract_zone_z": sector.extract_zone_z,
-+        "extract_radius": sector.extract_radius,
+         "loop_mode": sector.loop_mode,
+         "open_sector_target_zombies": sector.open_sector_target_zombies,
+-        "extract_require_zone": sector.extract_require_zone,
+-        "extract_zone_x": sector.extract_zone_x,
+-        "extract_zone_z": sector.extract_zone_z,
+-        "extract_radius": sector.extract_radius,
++        "supply_crate_claim_distance": sector.supply_crate_claim_distance,
      })
  }
  
-@@ -516,10 +528,21 @@ async fn admin_overview_handler(
-                 .list_player_ranks(acct.id)
-                 .await
-                 .unwrap_or_default();
-+            let sector_cfg = host.config.read().await.sector.clone();
-+            let wallet = host
-+                .store
-+                .get_wallet(
-+                    acct.id,
-+                    sector_cfg.base_stash_slots,
-+                    sector_cfg.starting_banked_cash,
+diff --git a/crates/zs-persistence/src/postgres_store.rs b/crates/zs-persistence/src/postgres_store.rs
+index 53f9d35..fe61b86 100644
+--- a/crates/zs-persistence/src/postgres_store.rs
++++ b/crates/zs-persistence/src/postgres_store.rs
+@@ -32,9 +32,59 @@ impl PostgresStore {
+ 
+         let store = Self { pool };
+         store.migrate().await?;
++        store.ensure_economy_schema().await?;
+         store.expire_stale_ranks().await?;
+         Ok(store)
+     }
++
++    /// Auto-repairs older PostgreSQL databases created before `player_wallets.bank_cash` was
++    /// renamed to `banked_cash`, and guarantees all economy tables and indexes exist.
++    async fn ensure_economy_schema(&self) -> CoreResult<()> {
++        let rows = sqlx::query(
++            "SELECT column_name
++             FROM information_schema.columns
++             WHERE table_schema = current_schema()
++               AND table_name = 'player_wallets'",
++        )
++        .fetch_all(&self.pool)
++        .await
++        .map_err(map_err)?;
++        let cols: std::collections::HashSet<String> = rows
++            .into_iter()
++            .map(|r| r.get::<String, _>("column_name"))
++            .collect();
++
++        if !cols.is_empty() {
++            if cols.contains("bank_cash") && !cols.contains("banked_cash") {
++                sqlx::query("ALTER TABLE player_wallets RENAME COLUMN bank_cash TO banked_cash")
++                    .execute(&self.pool)
++                    .await
++                    .map_err(map_err)?;
++                tracing::warn!(
++                    "auto-migrated legacy postgres player_wallets.bank_cash column to banked_cash"
++                );
++            }
++            if !cols.contains("stash_slots") {
++                sqlx::query(
++                    "ALTER TABLE player_wallets ADD COLUMN IF NOT EXISTS stash_slots INTEGER NOT NULL DEFAULT 32 CHECK (stash_slots >= 1)",
 +                )
++                .execute(&self.pool)
 +                .await
-+                .ok();
-             players.push(serde_json::json!({
-                 "card": card,
-                 "assignments": assignments,
-                 "punishments": punishments,
-+                "wallet": wallet,
-                 "last_seen_at": acct.last_seen_at,
-                 "created_at": acct.created_at,
-             }));
-@@ -720,10 +743,13 @@ async fn admin_economy_handler(
-         .await
-         .unwrap_or_default();
-     let sector = host.config.read().await.sector.clone();
-+    let mut sectors: Vec<_> = host.content.read().await.sectors.values().cloned().collect();
-+    sectors.sort_by(|a, b| a.tier.cmp(&b.tier).then(a.id.cmp(&b.id)));
-     Json(serde_json::json!({
-         "overview": overview,
-         "open_listings": open_listings,
-         "sector": sector_json(&sector),
-+        "sectors": sectors,
-     }))
-     .into_response()
++                .map_err(map_err)?;
++                tracing::warn!("auto-added missing postgres player_wallets.stash_slots column");
++            }
++        }
++
++        for stmt in migrations::statements(include_str!(
++            "../migrations_postgres/0003_economy_sectors.sql"
++        )) {
++            sqlx::query(&stmt)
++                .execute(&self.pool)
++                .await
++                .map_err(map_err)?;
++        }
++        Ok(())
++    }
+ }
+ 
+ fn map_err(e: sqlx::Error) -> CoreError {
+diff --git a/crates/zs-persistence/src/sqlite_store.rs b/crates/zs-persistence/src/sqlite_store.rs
+index b73b248..d4bfc6f 100644
+--- a/crates/zs-persistence/src/sqlite_store.rs
++++ b/crates/zs-persistence/src/sqlite_store.rs
+@@ -37,20 +37,25 @@ impl SqliteStore {
+                 }
+             }
+         }
++        // `foreign_keys` and `busy_timeout` are per-connection in SQLite, so apply them
++        // to every pooled connection rather than only the first one checked out.
+         let pool = SqlitePoolOptions::new()
+             .max_connections(max_connections)
++            .after_connect(|conn, _meta| {
++                Box::pin(async move {
++                    sqlx::query("PRAGMA foreign_keys = ON;")
++                        .execute(&mut *conn)
++                        .await?;
++                    sqlx::query("PRAGMA busy_timeout = 5000;")
++                        .execute(&mut *conn)
++                        .await?;
++                    Ok(())
++                })
++            })
+             .connect(url)
+             .await
+             .map_err(|e| CoreError::Persistence(format!("sqlite connect failed: {e}")))?;
+ 
+-        sqlx::query("PRAGMA foreign_keys = ON;")
+-            .execute(&pool)
+-            .await
+-            .map_err(|e| CoreError::Persistence(format!("pragma failed: {e}")))?;
+-        sqlx::query("PRAGMA busy_timeout = 5000;")
+-            .execute(&pool)
+-            .await
+-            .map_err(|e| CoreError::Persistence(format!("pragma busy_timeout failed: {e}")))?;
+         if !url.contains(":memory:") {
+             sqlx::query("PRAGMA journal_mode = WAL;")
+                 .execute(&pool)
+@@ -60,9 +65,101 @@ impl SqliteStore {
+ 
+         let store = Self { pool };
+         store.migrate().await?;
++        store.ensure_economy_schema().await?;
+         store.expire_stale_ranks().await?;
+         Ok(store)
+     }
++
++    /// Auto-repairs older local databases created before `player_wallets.bank_cash` was renamed
++    /// to `banked_cash` (when an earlier migration also claimed version 3), preserving balances
++    /// and guaranteeing all economy tables and indexes exist.
++    async fn ensure_economy_schema(&self) -> CoreResult<()> {
++        let rows = sqlx::query("PRAGMA table_info(player_wallets)")
++            .fetch_all(&self.pool)
++            .await
++            .map_err(map_err)?;
++        let cols: std::collections::HashSet<String> = rows
++            .into_iter()
++            .map(|r| r.get::<String, _>("name"))
++            .collect();
++
++        if !cols.is_empty() {
++            if cols.contains("bank_cash") && !cols.contains("banked_cash") {
++                let carried_expr = if cols.contains("carried_cash") {
++                    "MAX(0, COALESCE(carried_cash, 0))"
++                } else {
++                    "0"
++                };
++                let stash_expr = if cols.contains("stash_slots") {
++                    "MAX(1, COALESCE(stash_slots, 32))"
++                } else {
++                    "32"
++                };
++                let updated_expr = if cols.contains("updated_at") {
++                    "COALESCE(updated_at, ?)"
++                } else {
++                    "?"
++                };
++                let now_str = Utc::now().to_rfc3339();
++                let copy_sql = format!(
++                    "INSERT INTO player_wallets_v2 (account_id, banked_cash, carried_cash, stash_slots, updated_at)
++                     SELECT account_id, MAX(0, COALESCE(bank_cash, 0)), {carried_expr}, {stash_expr}, {updated_expr}
++                     FROM player_wallets
++                     WHERE EXISTS (SELECT 1 FROM accounts a WHERE a.id = player_wallets.account_id)"
++                );
++
++                let mut tx = begin_write(&self.pool).await?;
++                sqlx::query(
++                    "CREATE TABLE player_wallets_v2 (
++                        account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
++                        banked_cash INTEGER NOT NULL DEFAULT 250 CHECK (banked_cash >= 0),
++                        carried_cash INTEGER NOT NULL DEFAULT 0 CHECK (carried_cash >= 0),
++                        stash_slots INTEGER NOT NULL DEFAULT 32 CHECK (stash_slots >= 1),
++                        updated_at TEXT NOT NULL
++                    )",
++                )
++                .execute(&mut *tx)
++                .await
++                .map_err(map_err)?;
++                sqlx::query(&copy_sql)
++                    .bind(&now_str)
++                    .execute(&mut *tx)
++                    .await
++                    .map_err(map_err)?;
++                sqlx::query("DROP TABLE player_wallets")
++                    .execute(&mut *tx)
++                    .await
++                    .map_err(map_err)?;
++                sqlx::query("ALTER TABLE player_wallets_v2 RENAME TO player_wallets")
++                    .execute(&mut *tx)
++                    .await
++                    .map_err(map_err)?;
++                tx.commit().await.map_err(map_err)?;
++                tracing::warn!(
++                    "auto-migrated legacy player_wallets.bank_cash column to banked_cash"
++                );
++            } else if !cols.contains("stash_slots") {
++                sqlx::query(
++                    "ALTER TABLE player_wallets ADD COLUMN stash_slots INTEGER NOT NULL DEFAULT 32 CHECK (stash_slots >= 1)",
++                )
++                .execute(&self.pool)
++                .await
++                .map_err(map_err)?;
++                tracing::warn!("auto-added missing player_wallets.stash_slots column");
++            }
++        }
++
++        // Idempotent CREATE TABLE/INDEX IF NOT EXISTS ensures missing economy tables are restored.
++        for stmt in migrations::statements(include_str!(
++            "../migrations_sqlite/0003_economy_sectors.sql"
++        )) {
++            sqlx::query(&stmt)
++                .execute(&self.pool)
++                .await
++                .map_err(map_err)?;
++        }
++        Ok(())
++    }
+ }
+ 
+ fn map_err(e: sqlx::Error) -> CoreError {
+@@ -1033,7 +1130,7 @@ impl PlatformStore for SqliteStore {
+             .trim_matches('"')
+             .to_string();
+ 
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         // Idempotent ledger insert: blocks duplicate/replayed XP events
+         let ledger_res = sqlx::query(
+@@ -1403,7 +1500,7 @@ impl PlatformStore for SqliteStore {
+         let now = Utc::now();
+         let now_str = now.to_rfc3339();
+         let acct_str = account_id.to_string();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         sqlx::query(
+             "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
+@@ -1471,7 +1568,7 @@ impl PlatformStore for SqliteStore {
+         let now = Utc::now();
+         let now_str = now.to_rfc3339();
+         let acct_str = account_id.to_string();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         sqlx::query(
+             "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
+@@ -1550,7 +1647,7 @@ impl PlatformStore for SqliteStore {
+         let now = Utc::now();
+         let now_str = now.to_rfc3339();
+         let acct_str = account_id.to_string();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         sqlx::query(
+             "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
+@@ -1663,7 +1760,7 @@ impl PlatformStore for SqliteStore {
+         let now = Utc::now();
+         let now_str = now.to_rfc3339();
+         let acct_str = account_id.to_string();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         let item = sqlite_add_item_tx(
+             &mut tx,
+@@ -1692,7 +1789,7 @@ impl PlatformStore for SqliteStore {
+         let qty = quantity.max(1) as i64;
+         let acct_str = account_id.to_string();
+         let now_str = Utc::now().to_rfc3339();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         let row = sqlx::query(
+             "SELECT instance_id, quantity FROM player_items
+@@ -1742,7 +1839,7 @@ impl PlatformStore for SqliteStore {
+         let acct_str = account_id.to_string();
+         let inst_str = instance_id.to_string();
+         let now_str = Utc::now().to_rfc3339();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         let exists = sqlx::query(
+             "SELECT instance_id FROM player_items WHERE instance_id = ? AND account_id = ?",
+@@ -1798,7 +1895,7 @@ impl PlatformStore for SqliteStore {
+         let now = Utc::now();
+         let now_str = now.to_rfc3339();
+         let acct_str = account_id.to_string();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         sqlx::query(
+             "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
+@@ -1870,7 +1967,7 @@ impl PlatformStore for SqliteStore {
+         let now_str = Utc::now().to_rfc3339();
+         let acct_str = account_id.to_string();
+         let inst_str = instance_id.to_string();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         let row = sqlx::query(
+             "SELECT quantity FROM player_items WHERE instance_id = ? AND account_id = ?",
+@@ -1950,7 +2047,7 @@ impl PlatformStore for SqliteStore {
+     ) -> CoreResult<(i32, i64)> {
+         let now_str = Utc::now().to_rfc3339();
+         let acct_str = account_id.to_string();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         let rows = sqlx::query(
+             "SELECT instance_id, durability, max_durability FROM player_items
+@@ -2030,7 +2127,7 @@ impl PlatformStore for SqliteStore {
+     ) -> CoreResult<()> {
+         let now_str = Utc::now().to_rfc3339();
+         let acct_str = account_id.to_string();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         if carried_cash_lost > 0 || banked_repair_fee > 0 {
+             sqlx::query(
+@@ -2159,7 +2256,7 @@ impl PlatformStore for SqliteStore {
+         let seller_str = seller_id.to_string();
+         let inst_str = instance_id.to_string();
+         let listing_id = Uuid::now_v7();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         let row = sqlx::query(
+             "SELECT item_id, quantity FROM player_items WHERE instance_id = ? AND account_id = ? AND location != 'equipped'",
+@@ -2240,7 +2337,7 @@ impl PlatformStore for SqliteStore {
+         let now_str = now.to_rfc3339();
+         let buyer_str = buyer_id.to_string();
+         let list_str = listing_id.to_string();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         let row = sqlx::query(
+             "SELECT seller_account_id, item_instance_id, item_id, quantity, price_cash, created_at
+@@ -2444,7 +2541,7 @@ impl PlatformStore for SqliteStore {
+         let now = Utc::now();
+         let now_str = now.to_rfc3339();
+         let tid_str = trade_id.to_string();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         let row = sqlx::query(
+             "SELECT from_account_id, to_account_id, offered_cash, requested_cash, offered_item_instance_id, requested_item_instance_id, created_at
+@@ -2649,7 +2746,7 @@ impl PlatformStore for SqliteStore {
+         let m_str = mod_instance_id.to_string();
+         let now = Utc::now();
+         let now_str = now.to_rfc3339();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         let w_row = sqlx::query(
+             "SELECT instance_id, account_id, item_id, quantity, location, durability, max_durability, mods_json, equipped_slot, updated_at
+@@ -2745,7 +2842,7 @@ impl PlatformStore for SqliteStore {
+         let w_str = weapon_instance_id.to_string();
+         let now = Utc::now();
+         let now_str = now.to_rfc3339();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         let w_row = sqlx::query(
+             "SELECT instance_id, account_id, item_id, quantity, location, durability, max_durability, mods_json, equipped_slot, updated_at
+@@ -2807,7 +2904,7 @@ impl PlatformStore for SqliteStore {
+         let acct_str = account_id.to_string();
+         let now = Utc::now();
+         let now_str = now.to_rfc3339();
+-        let mut tx = self.pool.begin().await.map_err(map_err)?;
++        let mut tx = begin_write(&self.pool).await?;
+ 
+         let cur = sqlx::query(
+             "SELECT banked_cash, carried_cash, stash_slots FROM player_wallets WHERE account_id = ?",
+@@ -3095,4 +3192,66 @@ mod tests {
+         assert_eq!(stats.kills, 1);
+         assert_eq!(stats.headshots, 1);
+     }
++
++    #[tokio::test]
++    async fn repairs_legacy_bank_cash_wallet_schema() {
++        let store = SqliteStore::connect("sqlite::memory:", 1).await.unwrap();
++        let pw = hash_password("SecurePass99!").unwrap();
++        let acct = store
++            .create_account("LegacyRunner", &pw, "RECON-ASSET")
++            .await
++            .unwrap();
++
++        // Simulate an older DB where migration version 3 created `bank_cash` instead of `banked_cash`
++        // and omitted newer economy tables.
++        for stmt in [
++            "DROP TABLE IF EXISTS trade_offers",
++            "DROP TABLE IF EXISTS market_listings",
++            "DROP TABLE IF EXISTS player_items",
++            "DROP TABLE IF EXISTS currency_ledger",
++            "DROP TABLE IF EXISTS player_wallets",
++            "CREATE TABLE player_wallets (
++                account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
++                bank_cash INTEGER NOT NULL DEFAULT 250 CHECK (bank_cash >= 0),
++                carried_cash INTEGER NOT NULL DEFAULT 0 CHECK (carried_cash >= 0),
++                lifetime_earned INTEGER NOT NULL DEFAULT 0,
++                lifetime_lost INTEGER NOT NULL DEFAULT 0,
++                updated_at TEXT NOT NULL
++            )",
++        ] {
++            sqlx::query(stmt).execute(&store.pool).await.unwrap();
++        }
++        sqlx::query(
++            "INSERT INTO player_wallets (account_id, bank_cash, carried_cash, updated_at)
++             VALUES (?, 777, 123, ?)",
++        )
++        .bind(acct.id.to_string())
++        .bind(Utc::now().to_rfc3339())
++        .execute(&store.pool)
++        .await
++        .unwrap();
++
++        store.ensure_economy_schema().await.unwrap();
++
++        let wallet = store.get_wallet(acct.id, 32, 250).await.unwrap();
++        assert_eq!(wallet.banked_cash, 777);
++        assert_eq!(wallet.carried_cash, 123);
++        assert_eq!(wallet.stash_slots, 32);
++
++        let applied = store
++            .adjust_currency(
++                Uuid::now_v7(),
++                acct.id,
++                "sector-01-alpha",
++                CurrencySource::SupplyCrate,
++                0,
++                50,
++            )
++            .await
++            .unwrap();
++        assert!(applied);
++        let updated = store.get_wallet(acct.id, 32, 250).await.unwrap();
++        assert_eq!(updated.carried_cash, 173);
++        assert!(store.list_items(acct.id, None).await.unwrap().is_empty());
++    }
  }
 diff --git a/crates/zs-zombie/src/simulation.rs b/crates/zs-zombie/src/simulation.rs
-index fe86262..9b9b435 100644
+index 9b9b435..db10d57 100644
 --- a/crates/zs-zombie/src/simulation.rs
 +++ b/crates/zs-zombie/src/simulation.rs
-@@ -12,6 +12,12 @@ use zs_core::{
+@@ -12,9 +12,6 @@ use zs_core::{
  fn default_one() -> f32 {
      1.0
  }
-+fn default_extract_radius() -> f32 {
-+    8.0
-+}
-+fn default_true_bool() -> bool {
-+    true
-+}
- 
- #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
- #[serde(rename_all = "snake_case")]
-@@ -115,6 +121,14 @@ pub struct WorldSnapshot {
-     pub loot_multiplier: f32,
+-fn default_extract_radius() -> f32 {
+-    8.0
+-}
+ fn default_true_bool() -> bool {
+     true
+ }
+@@ -125,10 +122,6 @@ pub struct WorldSnapshot {
+     pub open_sector_mode: bool,
      #[serde(default)]
-     pub supply_crates: Vec<SupplyCrateState>,
-+    #[serde(default = "default_true_bool")]
-+    pub open_sector_mode: bool,
-+    #[serde(default)]
-+    pub threat_level: u32,
-+    #[serde(default)]
-+    pub extract_zone: Vec3,
-+    #[serde(default = "default_extract_radius")]
-+    pub extract_radius: f32,
+     pub threat_level: u32,
+-    #[serde(default)]
+-    pub extract_zone: Vec3,
+-    #[serde(default = "default_extract_radius")]
+-    pub extract_radius: f32,
  }
  
  const ARENA_HALF_EXTENT: f32 = 30.0;
-@@ -148,6 +162,15 @@ pub struct ZombieWorld {
-     supply_crate_timer_secs: f32,
-     pub supply_crates: HashMap<u64, SupplyCrateState>,
-     next_crate_id: u64,
-+    pub open_sector_mode: bool,
-+    pub target_active_zombies: usize,
-+    pub respawn_interval_secs: f32,
-+    respawn_timer_secs: f32,
-+    pub surge_interval_secs: f32,
-+    surge_timer_secs: f32,
-+    pub threat_level: u32,
-+    pub extract_zone: Vec3,
-+    pub extract_radius: f32,
+@@ -169,8 +162,6 @@ pub struct ZombieWorld {
+     pub surge_interval_secs: f32,
+     surge_timer_secs: f32,
+     pub threat_level: u32,
+-    pub extract_zone: Vec3,
+-    pub extract_radius: f32,
      empty_lobby_timer_secs: f32,
      pub players: HashMap<AccountId, PlayerEntityState>,
      pub zombies: HashMap<u64, ZombieEntityState>,
-@@ -184,6 +207,15 @@ impl ZombieWorld {
-             supply_crate_timer_secs: 15.0,
-             supply_crates: HashMap::new(),
-             next_crate_id: 1,
-+            open_sector_mode: true,
-+            target_active_zombies: 10,
-+            respawn_interval_secs: 6.0,
-+            respawn_timer_secs: 1.5,
-+            surge_interval_secs: 120.0,
-+            surge_timer_secs: 120.0,
-+            threat_level: 1,
-+            extract_zone: Vec3::new(22.0, 0.0, -22.0),
-+            extract_radius: 8.0,
+@@ -214,8 +205,6 @@ impl ZombieWorld {
+             surge_interval_secs: 120.0,
+             surge_timer_secs: 120.0,
+             threat_level: 1,
+-            extract_zone: Vec3::new(22.0, 0.0, -22.0),
+-            extract_radius: 8.0,
              empty_lobby_timer_secs: 0.0,
              players: HashMap::new(),
              zombies: HashMap::new(),
-@@ -200,6 +232,7 @@ impl ZombieWorld {
-         self.phase_timer_secs = 0.0;
-         self.empty_lobby_timer_secs = 0.0;
-         self.wave_number = 0;
-+        self.threat_level = 1;
-         self.zombies.clear();
-         self.pending_spawn_queue.clear();
-         self.active_event = None;
-@@ -364,6 +397,16 @@ impl ZombieWorld {
-         }
+@@ -386,6 +375,11 @@ impl ZombieWorld {
+             .ok_or_else(|| CoreError::NotFound(format!("supply crate #{crate_id} already claimed")))
      }
  
-+    pub fn revive_player(&mut self, account_id: AccountId, spawn_pos: Vec3) -> bool {
-+        if let Some(p) = self.players.get_mut(&account_id) {
-+            p.alive = true;
-+            p.hp = p.max_hp;
-+            p.position = spawn_pos;
-+            return true;
-+        }
-+        false
++    /// Restores a previously removed supply crate (e.g., if persisting its reward fails).
++    pub fn restore_supply_crate(&mut self, crate_state: SupplyCrateState) {
++        self.supply_crates.insert(crate_state.crate_id, crate_state);
 +    }
 +
-     pub fn update_player_movement(&mut self, account_id: AccountId, pos: Vec3, aim: Vec3) {
-         if let Some(p) = self.players.get_mut(&account_id) {
-             if p.alive && pos.x.is_finite() && pos.y.is_finite() && pos.z.is_finite() {
-@@ -633,33 +676,91 @@ impl ZombieWorld {
-                 .update_squad_movement(&alive_positions, dt_secs);
-         }
- 
-+        if self.safe_zone {
-+            self.phase = WavePhase::Lobby;
-+            self.phase_timer_secs = 0.0;
-+            self.zombies.clear();
-+            self.pending_spawn_queue.clear();
-+            return events;
-+        }
-+
-         match self.phase {
-             WavePhase::Lobby => {
--                if self.safe_zone {
--                    return events;
-+                if self.open_sector_mode {
-+                    self.phase = WavePhase::ActiveWave;
-+                    self.wave_number = self.wave_number.max(1);
-+                    self.threat_level = self.threat_level.max(1);
-+                    self.phase_timer_secs = 0.0;
-+                    self.respawn_timer_secs = 0.5;
-+                    self.surge_timer_secs = self.surge_interval_secs.max(30.0);
-+                    let seeded = self.enqueue_open_sector_patrol(content);
-+                    if seeded > 0 {
-+                        events.wave_started = Some((self.threat_level, None, Vec::new()));
-+                    }
-+                } else {
-+                    self.phase = WavePhase::Intermission;
-+                    self.phase_timer_secs = 3.0;
-                 }
--                self.phase = WavePhase::Intermission;
--                self.phase_timer_secs = 3.0;
-             }
-             WavePhase::Intermission => {
--                if self.safe_zone {
--                    self.phase = WavePhase::Lobby;
-+                if self.open_sector_mode {
-+                    self.phase = WavePhase::ActiveWave;
-                     self.phase_timer_secs = 0.0;
--                    return events;
--                }
--                self.phase_timer_secs -= dt_secs;
--                if self.phase_timer_secs <= 0.0 {
--                    let (w, ev, alerts) = self.start_next_wave(content);
--                    events.wave_started = Some((w, ev, alerts));
-+                } else {
-+                    self.phase_timer_secs -= dt_secs;
-+                    if self.phase_timer_secs <= 0.0 {
-+                        let (w, ev, alerts) = self.start_next_wave(content);
-+                        events.wave_started = Some((w, ev, alerts));
-+                    }
-                 }
-             }
-             WavePhase::ActiveWave => {
-+                if self.open_sector_mode {
-+                    self.respawn_timer_secs -= dt_secs;
-+                    if self.respawn_timer_secs <= 0.0 {
-+                        self.enqueue_open_sector_patrol(content);
-+                        self.respawn_timer_secs = self.respawn_interval_secs.max(2.0);
-+                    }
-+                    self.surge_timer_secs -= dt_secs;
-+                    if self.surge_timer_secs <= 0.0 {
-+                        let survivors: Vec<AccountId> = self
-+                            .players
-+                            .values()
-+                            .filter(|p| p.alive)
-+                            .map(|p| p.account_id)
-+                            .collect();
-+                        let event_xp = self
-+                            .active_event
-+                            .as_ref()
-+                            .map(|e| e.xp_multiplier)
-+                            .unwrap_or(1.0);
-+                        if !survivors.is_empty() {
-+                            events.wave_completed = Some((self.threat_level, event_xp, survivors));
-+                        }
-+                        self.threat_level = self.threat_level.saturating_add(1);
-+                        self.wave_number = self.threat_level;
-+                        let alerts = if self.enable_adaptation {
-+                            self.hive.evaluate_wave_adaptation(&content.mutations)
-+                        } else {
-+                            Vec::new()
-+                        };
-+                        self.active_event =
-+                            pick_wave_event(self.threat_level, &content.waves.events);
-+                        self.enqueue_open_sector_surge(content);
-+                        events.wave_started = Some((
-+                            self.threat_level,
-+                            self.active_event.as_ref().map(|e| e.codename.clone()),
-+                            alerts,
-+                        ));
-+                        self.surge_timer_secs = self.surge_interval_secs.max(30.0);
-+                    }
-+                }
-+
-                 self.tick_spawning(dt_secs, content);
-                 self.tick_zombie_ai_and_attacks(dt_secs, &mut events.player_deaths);
- 
-                 // Periodic supply crate drops inside quarantine sectors.
--                if !self.safe_zone
--                    && self.supply_crates_enabled
-+                if self.supply_crates_enabled
-                     && self.supply_crates.len() < self.max_supply_crates
-                 {
-                     self.supply_crate_timer_secs -= dt_secs;
-@@ -670,8 +771,7 @@ impl ZombieWorld {
-                 }
- 
-                 // BIO_FOG environmental hazard mitigated by active BIO_FILTER buff.
--                if !self.safe_zone
--                    && self.bio_fog_dps > 0.0
-+                if self.bio_fog_dps > 0.0
-                     && self
-                         .active_event
-                         .as_ref()
-@@ -693,19 +793,39 @@ impl ZombieWorld {
-                 }
- 
-                 if self.players.values().all(|p| !p.alive) {
--                    let failed_wave = self.wave_number;
--                    events.squad_wiped = Some(failed_wave);
--                    self.wave_number = failed_wave.saturating_sub(1);
--                    self.zombies.clear();
--                    self.pending_spawn_queue.clear();
--                    self.active_event = None;
--                    self.phase = WavePhase::Intermission;
--                    self.phase_timer_secs = self.intermission_secs;
--                    for p in self.players.values_mut() {
--                        p.hp = p.max_hp;
--                        p.alive = true;
-+                    if self.open_sector_mode {
-+                        let threat = self.threat_level;
-+                        events.squad_wiped = Some(threat);
-+                        self.threat_level = threat.saturating_sub(1).max(1);
-+                        self.wave_number = self.threat_level;
-+                        self.zombies.clear();
-+                        self.pending_spawn_queue.clear();
-+                        self.active_event = None;
-+                        self.respawn_timer_secs = 2.0;
-+                        self.surge_timer_secs = self.surge_interval_secs.max(30.0);
-+                        for p in self.players.values_mut() {
-+                            p.hp = p.max_hp;
-+                            p.alive = true;
-+                            p.position = Vec3::new(0.0, 0.0, 0.0);
-+                        }
-+                    } else {
-+                        let failed_wave = self.wave_number;
-+                        events.squad_wiped = Some(failed_wave);
-+                        self.wave_number = failed_wave.saturating_sub(1);
-+                        self.zombies.clear();
-+                        self.pending_spawn_queue.clear();
-+                        self.active_event = None;
-+                        self.phase = WavePhase::Intermission;
-+                        self.phase_timer_secs = self.intermission_secs;
-+                        for p in self.players.values_mut() {
-+                            p.hp = p.max_hp;
-+                            p.alive = true;
-+                        }
-                     }
--                } else if self.zombies.is_empty() && self.pending_spawn_queue.is_empty() {
-+                } else if !self.open_sector_mode
-+                    && self.zombies.is_empty()
-+                    && self.pending_spawn_queue.is_empty()
-+                {
-                     let event_xp = self
-                         .active_event
-                         .as_ref()
-@@ -728,6 +848,73 @@ impl ZombieWorld {
-         events
-     }
- 
-+    fn enqueue_open_sector_patrol(&mut self, content: &ContentPack) -> usize {
-+        let player_count = self.players.values().filter(|p| p.alive).count().max(1);
-+        let desired = (self.target_active_zombies + (player_count - 1) * 3)
-+            .min(content.waves.max_concurrent_zombies.max(1));
-+        let active_plus_pending = self.zombies.len() + self.pending_spawn_queue.len();
-+        if active_plus_pending >= desired {
-+            return 0;
-+        }
-+        let needed = (desired - active_plus_pending).min(6);
-+        let tier_wave = self
-+            .sector_tier
-+            .max(1)
-+            .saturating_add(self.threat_level.saturating_sub(1));
-+        let eligible: Vec<&ZombieArchetypeDef> = content
-+            .zombies
-+            .values()
-+            .filter(|z| z.role != ZombieTacticalRole::ApexBoss && z.min_wave <= tier_wave)
-+            .collect();
-+        let fallback: Vec<&ZombieArchetypeDef> = content
-+            .zombies
-+            .values()
-+            .filter(|z| z.role != ZombieTacticalRole::ApexBoss)
-+            .collect();
-+        let pool = if eligible.is_empty() { &fallback } else { &eligible };
-+        if pool.is_empty() {
-+            return 0;
-+        }
-+        let mut rng = rand::thread_rng();
-+        let mut queued = 0;
-+        for _ in 0..needed {
-+            let pick = pool[rng.gen_range(0..pool.len())];
-+            self.pending_spawn_queue.push(pick.id.clone());
-+            queued += 1;
-+        }
-+        queued
-+    }
-+
-+    fn enqueue_open_sector_surge(&mut self, content: &ContentPack) {
-+        let mut rng = rand::thread_rng();
-+        let extra = (2 + self.sector_tier as usize).min(6);
-+        let tier_wave = self.sector_tier.max(1).saturating_add(self.threat_level);
-+        let eligible: Vec<&ZombieArchetypeDef> = content
-+            .zombies
-+            .values()
-+            .filter(|z| z.role != ZombieTacticalRole::ApexBoss && z.min_wave <= tier_wave)
-+            .collect();
-+        if !eligible.is_empty() {
-+            for _ in 0..extra {
-+                let pick = eligible[rng.gen_range(0..eligible.len())];
-+                self.pending_spawn_queue.push(pick.id.clone());
-+            }
-+        }
-+        let has_boss = self
-+            .zombies
-+            .values()
-+            .any(|z| z.role == ZombieTacticalRole::ApexBoss);
-+        if !has_boss && (self.sector_tier >= 2 || self.threat_level % 2 == 0) {
-+            if let Some(boss) = content
-+                .zombies
-+                .values()
-+                .find(|z| z.role == ZombieTacticalRole::ApexBoss)
-+            {
-+                self.pending_spawn_queue.push(boss.id.clone());
-+            }
-+        }
-+    }
-+
-     fn tick_spawning(&mut self, dt_secs: f32, content: &ContentPack) {
-         if self.pending_spawn_queue.is_empty() {
-             return;
-@@ -898,6 +1085,10 @@ impl ZombieWorld {
-             sector_tier: self.sector_tier,
-             loot_multiplier: self.loot_multiplier,
+     pub fn remove_player(&mut self, account_id: AccountId) {
+         self.players.remove(&account_id);
+         if self.players.is_empty() && self.phase != WavePhase::Lobby {
+@@ -1087,8 +1081,6 @@ impl ZombieWorld {
              supply_crates: self.supply_crates.values().cloned().collect(),
-+            open_sector_mode: self.open_sector_mode,
-+            threat_level: self.threat_level,
-+            extract_zone: self.extract_zone,
-+            extract_radius: self.extract_radius,
+             open_sector_mode: self.open_sector_mode,
+             threat_level: self.threat_level,
+-            extract_zone: self.extract_zone,
+-            extract_radius: self.extract_radius,
          }
      }
  }
-@@ -1123,6 +1314,32 @@ mod tests {
-         assert!(world.pending_spawn_queue.is_empty());
-     }
- 
-+    #[test]
-+    fn open_sector_maintains_roaming_pack_and_threat_surge() {
-+        let content = load_test_content();
-+        let mut world = ZombieWorld::new(DifficultyPreset::Hazard, 15, true);
-+        world.open_sector_mode = true;
-+        world.target_active_zombies = 4;
-+        world.respawn_interval_secs = 2.0;
-+        world.surge_interval_secs = 30.0;
-+        let pid = Uuid::new_v4();
-+        world.upsert_player(pid, "Scout".into(), 3);
-+
-+        world.step(0.5, &content);
-+        assert_eq!(world.phase, WavePhase::ActiveWave);
-+        assert_eq!(world.threat_level, 1);
-+        assert!(!world.pending_spawn_queue.is_empty() || !world.zombies.is_empty());
-+
-+        for _ in 0..8 {
-+            world.step(0.5, &content);
-+        }
-+        assert!(!world.zombies.is_empty());
-+
-+        let ev = world.step(30.0, &content);
-+        assert!(ev.wave_started.is_some());
-+        assert!(world.threat_level >= 2);
-+    }
-+
-     #[test]
-     fn missed_or_invalid_shot_does_not_consume_cooldown() {
-         let content = load_test_content();
-diff --git a/src/components/pages/EconomyPage.tsx b/src/components/pages/EconomyPage.tsx
-index 323e8f2..c0ab413 100644
---- a/src/components/pages/EconomyPage.tsx
-+++ b/src/components/pages/EconomyPage.tsx
-@@ -72,8 +72,30 @@ export function EconomyPage({ onRefresh }: EconomyPageProps) {
-     }
-   }
- 
-+  async function handleSwitchSector(presetId: string) {
-+    setNotice(null);
-+    setBusy(true);
-+    try {
-+      const res = await dispatchServerCommand(`/sector set ${presetId}`);
-+      setNotice({
-+        tone: res.ok ? 'ok' : 'error',
-+        text: res.lines.join(' ') || (res.ok ? `Switched to ${presetId}.` : 'Failed to switch sector.'),
-+      });
-+      await loadEconomy();
-+      if (onRefresh) await onRefresh();
-+    } catch (err) {
-+      setNotice({
-+        tone: 'error',
-+        text: err instanceof Error ? err.message : 'Failed to switch sector.',
-+      });
-+    } finally {
-+      setBusy(false);
-+    }
-+  }
-+
-   const ov = data?.overview;
-   const sector = data?.sector;
-+  const sectors = data?.sectors ?? [];
-   const listings = data?.open_listings ?? [];
- 
-   return (
-@@ -106,9 +128,9 @@ export function EconomyPage({ onRefresh }: EconomyPageProps) {
-             </div>
-           </div>
-           <div className="px-3.5 py-2.5">
--            <div className="text-[10.5px] text-zinc-500">Death Mode</div>
-+            <div className="text-[10.5px] text-zinc-500">Death Loss (Bank Safe)</div>
-             <div className="text-[12px] font-mono text-zinc-200 mt-0.5 truncate">
--              {sector.death_penalty_mode.replace(/_/g, ' ')}
-+              {Math.round((sector.death_carried_loss_pct ?? 0.4) * 100)}% cash / {Math.round((sector.death_bag_loss_pct ?? 0.35) * 100)}% bag
-             </div>
-           </div>
-           <div className="px-3.5 py-2.5">
-@@ -166,6 +188,80 @@ export function EconomyPage({ onRefresh }: EconomyPageProps) {
-         </div>
-       </div>
- 
-+      {/* Open Sectors directory & live switcher */}
-+      {sectors.length > 0 && (
-+        <section className="border border-[#24242b] bg-[#121216]">
-+          <div className="px-3.5 py-2.5 border-b border-[#24242b] flex items-center justify-between gap-2">
-+            <h2 className="text-[12px] font-semibold text-zinc-200">
-+              Open Sectors ({sectors.length})
-+            </h2>
-+            <span className="text-[11px] font-mono text-zinc-500">
-+              Loop: {sector?.loop_mode === 'waves' ? 'Waves (legacy)' : 'Open Sector (active)'}
-+              {sector?.market_fee_pct !== undefined ? ` · Market Fee: ${Math.round(sector.market_fee_pct * 100)}%` : ''}
-+            </span>
-+          </div>
-+          <div className="overflow-x-auto">
-+            <table className="w-full text-left border-collapse text-[12px]">
-+              <thead className="bg-[#0e0e12] border-b border-[#24242b] text-[10.5px] text-zinc-500">
-+                <tr>
-+                  <th className="px-3.5 py-2 font-medium">Sector Preset</th>
-+                  <th className="px-3 py-2 font-medium">Zone</th>
-+                  <th className="px-3 py-2 font-medium text-right">Tier</th>
-+                  <th className="px-3 py-2 font-medium text-right">Loot</th>
-+                  <th className="px-3 py-2 font-medium text-right">Death Loss</th>
-+                  <th className="px-3 py-2 font-medium">Entry Key</th>
-+                  <th className="px-3.5 py-2 font-medium text-right">Action</th>
-+                </tr>
-+              </thead>
-+              <tbody className="divide-y divide-[#1d1d23]">
-+                {sectors.map((s) => {
-+                  const isActive = sector?.sector_preset_id === s.id;
-+                  return (
-+                    <tr key={s.id} className="hover:bg-[#17171d]">
-+                      <td className="px-3.5 py-2">
-+                        <div className="font-mono text-[11.5px] text-zinc-200">{s.id}</div>
-+                        <div className="text-[10.5px] text-zinc-500 truncate max-w-[260px]">
-+                          {s.display_name}
-+                        </div>
-+                      </td>
-+                      <td className="px-3 py-2 font-mono text-[11px] text-zinc-300">
-+                        {s.zone_kind === 'safe_zone' ? 'Safe Zone' : 'Quarantine'}
-+                      </td>
-+                      <td className="px-3 py-2 font-mono tabular-nums text-right text-zinc-300">
-+                        T{s.tier}
-+                      </td>
-+                      <td className="px-3 py-2 font-mono tabular-nums text-right text-emerald-400">
-+                        {s.loot_multiplier.toFixed(2)}x
-+                      </td>
-+                      <td className="px-3 py-2 font-mono tabular-nums text-right text-amber-400">
-+                        {Math.round((s.death_carried_loss_pct ?? sector?.death_carried_loss_pct ?? 0.4) * 100)}%
-+                      </td>
-+                      <td className="px-3 py-2 font-mono text-[11px] text-zinc-400">
-+                        {s.entry_key_item_id ?? 'None'}
-+                      </td>
-+                      <td className="px-3.5 py-2 text-right">
-+                        {isActive ? (
-+                          <span className="text-[10.5px] font-mono text-emerald-400">ACTIVE</span>
-+                        ) : (
-+                          <button
-+                            type="button"
-+                            disabled={busy}
-+                            onClick={() => void handleSwitchSector(s.id)}
-+                            className="px-2.5 py-1 border border-[#32323c] bg-[#18181e] hover:border-red-600 text-[11px] text-zinc-200 rounded-[2px] cursor-pointer disabled:opacity-50"
-+                          >
-+                            Switch
-+                          </button>
-+                        )}
-+                      </td>
-+                    </tr>
-+                  );
-+                })}
-+              </tbody>
-+            </table>
-+          </div>
-+        </section>
-+      )}
-+
-       {/* Main two-column area */}
-       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-         {/* Quick Cash Adjust */}
 diff --git a/src/components/pages/OverviewPage.tsx b/src/components/pages/OverviewPage.tsx
-index 748d2f4..a4b3a34 100644
+index a4b3a34..5489990 100644
 --- a/src/components/pages/OverviewPage.tsx
 +++ b/src/components/pages/OverviewPage.tsx
-@@ -68,10 +68,20 @@ export function OverviewPage({
-         ['Display Name', world.display_name],
-         ['Region / Mode', `${world.region} / ${world.mode}`],
-         ['Map', world.map_name],
--        ['Wave', `#${world.snapshot.wave_number}`],
--        ['Phase', world.snapshot.phase.replace('_', ' ')],
-+        [
-+          world.snapshot.open_sector_mode ? 'Threat Level' : 'Wave',
-+          world.snapshot.open_sector_mode
-+            ? `Level ${world.snapshot.threat_level ?? Math.max(1, world.snapshot.wave_number)}`
-+            : `#${world.snapshot.wave_number}`,
-+        ],
-+        [
-+          'Loop Mode',
-+          world.snapshot.open_sector_mode
-+            ? 'Open Sector'
-+            : world.snapshot.phase.replace('_', ' '),
-+        ],
-         ['Difficulty', world.snapshot.difficulty.replace('_', ' ')],
--        ['Alive Zombies', String(world.snapshot.alive_zombies)],
-+        ['Active Infected', String(world.snapshot.alive_zombies)],
-         ['Pending Spawns', String(world.snapshot.pending_spawns)],
-         ['XP Multiplier', `${world.global_xp_multiplier}x`],
-         ...(world.sector
-@@ -81,7 +91,17 @@ export function OverviewPage({
-                 `${world.sector.safe_zone ? 'Safe Zone' : 'Quarantine'} (T${world.sector.sector_tier})`,
+@@ -96,12 +96,6 @@ export function OverviewPage({
+                 `${Math.round((world.sector.death_carried_loss_pct ?? 0.4) * 100)}% / ${Math.round((world.sector.death_bag_loss_pct ?? 0.35) * 100)}%`,
                ],
-               ['Loot Multiplier', `${world.sector.loot_multiplier.toFixed(2)}x`],
-+              [
-+                'Death Loss (Carried / Bag)',
-+                `${Math.round((world.sector.death_carried_loss_pct ?? 0.4) * 100)}% / ${Math.round((world.sector.death_bag_loss_pct ?? 0.35) * 100)}%`,
-+              ],
                ['Supply Crates', String(world.snapshot.supply_crates?.length ?? 0)],
-+              [
-+                'Extract Zone',
-+                world.snapshot.extract_zone
-+                  ? `(${Math.round(world.snapshot.extract_zone.x)}, ${Math.round(world.snapshot.extract_zone.z)}) r=${Math.round(world.snapshot.extract_radius ?? 8)}m`
-+                  : 'Anywhere',
-+              ],
+-              [
+-                'Extract Zone',
+-                world.snapshot.extract_zone
+-                  ? `(${Math.round(world.snapshot.extract_zone.x)}, ${Math.round(world.snapshot.extract_zone.z)}) r=${Math.round(world.snapshot.extract_radius ?? 8)}m`
+-                  : 'Anywhere',
+-              ],
              ] as [string, string][])
            : []),
        ]
-diff --git a/src/components/pages/PlayersPage.tsx b/src/components/pages/PlayersPage.tsx
-index 66354e5..c014b10 100644
---- a/src/components/pages/PlayersPage.tsx
-+++ b/src/components/pages/PlayersPage.tsx
-@@ -79,6 +79,10 @@ export function PlayersPage({
-   const [xpAmount, setXpAmount] = useState('250');
-   const [targetLevel, setTargetLevel] = useState('5');
- 
-+  // Economy quick controls
-+  const [cashAmount, setCashAmount] = useState('250');
-+  const [cashBucket, setCashBucket] = useState<'banked' | 'carried'>('banked');
-+
-   const onlineMap = useMemo(() => {
-     const map = new Map<string, PlayerEntityState>();
-     for (const p of world?.snapshot.players ?? []) {
-@@ -454,6 +458,27 @@ export function PlayersPage({
-                 ))}
-               </div>
- 
-+              <div className="grid grid-cols-3 gap-2 text-[11.5px]">
-+                <div className="border border-emerald-900/50 bg-[#0d1411] px-2.5 py-1.5">
-+                  <div className="text-[10px] text-emerald-400/90">Banked (Safe)</div>
-+                  <div className="font-mono tabular-nums text-emerald-300 font-medium">
-+                    ${(selectedPlayer.wallet?.banked_cash ?? 0).toLocaleString()}
-+                  </div>
-+                </div>
-+                <div className="border border-amber-900/50 bg-[#15110c] px-2.5 py-1.5">
-+                  <div className="text-[10px] text-amber-400/90">Carried (Risk)</div>
-+                  <div className="font-mono tabular-nums text-amber-300 font-medium">
-+                    ${(selectedPlayer.wallet?.carried_cash ?? 0).toLocaleString()}
-+                  </div>
-+                </div>
-+                <div className="border border-[#222229] bg-[#0e0e12] px-2.5 py-1.5">
-+                  <div className="text-[10px] text-zinc-500">Stash Slots</div>
-+                  <div className="font-mono tabular-nums text-zinc-200 font-medium">
-+                    {selectedPlayer.wallet?.stash_slots ?? 32}
-+                  </div>
-+                </div>
-+              </div>
-+
-               {selectedOnline && (
-                 <div className="text-[11.5px] font-mono text-zinc-400 flex flex-wrap gap-x-4 gap-y-1">
-                   <span>
-@@ -793,6 +818,52 @@ export function PlayersPage({
-               </div>
-             </div>
- 
-+            {/* Economy control */}
-+            <div className="p-4 flex flex-col gap-2">
-+              <div className="text-[11.5px] font-semibold text-zinc-300">Economy</div>
-+              <div className="grid grid-cols-2 gap-1.5">
-+                <input
-+                  type="number"
-+                  min={1}
-+                  value={cashAmount}
-+                  onChange={(e) => setCashAmount(e.target.value)}
-+                  className="bg-[#0c0c0e] border border-[#2a2a33] px-2 py-1 text-[11.5px] font-mono text-zinc-100 rounded-[2px]"
-+                />
-+                <select
-+                  value={cashBucket}
-+                  onChange={(e) => setCashBucket(e.target.value === 'carried' ? 'carried' : 'banked')}
-+                  className="bg-[#0c0c0e] border border-[#2a2a33] px-2 py-1 text-[11.5px] font-mono text-zinc-100 rounded-[2px]"
-+                >
-+                  <option value="banked">banked (safe)</option>
-+                  <option value="carried">carried (at risk)</option>
-+                </select>
-+              </div>
-+              <div className="flex flex-wrap gap-1.5">
-+                <button
-+                  type="button"
-+                  disabled={cmdBusy}
-+                  onClick={() => {
-+                    const amt = Math.max(1, Math.floor(Number(cashAmount) || 0));
-+                    void runCmd(`/economy give ${selectedPlayer.card.username} ${amt} ${cashBucket}`);
-+                  }}
-+                  className="px-2.5 py-1 border border-emerald-900/70 bg-[#101914] hover:border-emerald-600 text-[11px] text-emerald-300 rounded-[2px] cursor-pointer disabled:opacity-50"
-+                >
-+                  + Cash
-+                </button>
-+                <button
-+                  type="button"
-+                  disabled={cmdBusy}
-+                  onClick={() => {
-+                    const amt = Math.max(1, Math.floor(Number(cashAmount) || 0));
-+                    void runCmd(`/economy give ${selectedPlayer.card.username} -${amt} ${cashBucket}`);
-+                  }}
-+                  className="px-2.5 py-1 border border-amber-900/70 bg-[#19140f] hover:border-amber-600 text-[11px] text-amber-300 rounded-[2px] cursor-pointer disabled:opacity-50"
-+                >
-+                  - Cash
-+                </button>
-+              </div>
-+            </div>
-+
-             {/* Punishment history */}
-             <div className="p-4 flex flex-col gap-2">
-               <div className="flex items-center justify-between text-[11.5px]">
 diff --git a/src/types/aegis.ts b/src/types/aegis.ts
-index fe50811..26899b1 100644
+index 26899b1..f0e675c 100644
 --- a/src/types/aegis.ts
 +++ b/src/types/aegis.ts
-@@ -96,6 +96,10 @@ export interface SectorDefinition {
-   loot_multiplier: number;
-   loot_drop_chance: number;
-   entry_key_item_id: string | null;
-+  death_carried_loss_pct?: number | null;
-+  death_bag_loss_pct?: number | null;
-+  target_active_zombies?: number | null;
-+  description?: string;
- }
- 
- export interface SectorConfigSummary {
-@@ -107,6 +111,12 @@ export interface SectorConfigSummary {
-   loot_multiplier: number;
-   loot_drop_chance: number;
-   death_penalty_mode: string;
-+  death_carried_loss_pct?: number;
-+  death_bag_loss_pct?: number;
-+  base_bag_slots?: number;
-+  base_stash_slots?: number;
-+  repair_cost_per_point?: number;
-+  market_fee_pct?: number;
-   entry_key_item_id: string | null;
-   supply_crates_enabled: boolean;
-   allow_trade: boolean;
-@@ -114,6 +124,20 @@ export interface SectorConfigSummary {
-   max_weapon_mods: number;
-   bio_fog_dps: number;
+@@ -126,10 +126,7 @@ export interface SectorConfigSummary {
    bio_filter_duration_secs: number;
-+  loop_mode?: 'open_sector' | 'waves';
-+  open_sector_target_zombies?: number;
-+  extract_require_zone?: boolean;
-+  extract_zone_x?: number;
-+  extract_zone_z?: number;
-+  extract_radius?: number;
-+}
-+
-+export interface PlayerWalletSummary {
-+  account_id: string;
-+  banked_cash: number;
-+  carried_cash: number;
-+  stash_slots: number;
-+  updated_at: string;
+   loop_mode?: 'open_sector' | 'waves';
+   open_sector_target_zombies?: number;
+-  extract_require_zone?: boolean;
+-  extract_zone_x?: number;
+-  extract_zone_z?: number;
+-  extract_radius?: number;
++  supply_crate_claim_distance?: number;
  }
  
- export interface SupplyCrateState {
-@@ -148,6 +172,7 @@ export interface AdminEconomyResponse {
-   overview: EconomyOverview;
-   open_listings: MarketListing[];
-   sector: SectorConfigSummary;
-+  sectors?: SectorDefinition[];
- }
- 
- export interface CatalogResponse {
-@@ -215,6 +240,10 @@ export interface WorldSnapshot {
-   sector_tier?: number;
-   loot_multiplier?: number;
+ export interface PlayerWalletSummary {
+@@ -242,8 +239,6 @@ export interface WorldSnapshot {
    supply_crates?: SupplyCrateState[];
-+  open_sector_mode?: boolean;
-+  threat_level?: number;
-+  extract_zone?: Vec3;
-+  extract_radius?: number;
+   open_sector_mode?: boolean;
+   threat_level?: number;
+-  extract_zone?: Vec3;
+-  extract_radius?: number;
  }
  
  export interface WorldStateResponse {
-@@ -312,6 +341,7 @@ export interface AdminPlayerRow {
-   card: PlayerCard;
-   assignments: PlayerRankAssignment[];
-   punishments: PunishmentRecord[];
-+  wallet?: PlayerWalletSummary | null;
-   last_seen_at: string;
-   created_at: string;
- }

@@ -2157,30 +2157,13 @@ impl CommandHandler for ExtractCmd {
     ) -> CoreResult<CommandOutput> {
         let (actor_id, sector) = require_player_and_sector(caller, ctx).await?;
         let snap = ctx.server.world_snapshot().await;
-        if sector.zone_kind != ZoneKind::SafeZone {
-            if snap.open_sector_mode {
-                if sector.extract_require_zone {
-                    let player_pos = snap
-                        .players
-                        .iter()
-                        .find(|p| p.account_id == actor_id)
-                        .map(|p| p.position)
-                        .ok_or_else(|| {
-                            CoreError::Validation("you must be spawned in the sector to extract".into())
-                        })?;
-                    let dist = player_pos.distance_to(&snap.extract_zone);
-                    if dist > snap.extract_radius {
-                        return Err(CoreError::Validation(format!(
-                            "move to the extraction zone ({:.0}, {:.0}) — {:.1}m away (radius {:.0}m)",
-                            snap.extract_zone.x, snap.extract_zone.z, dist, snap.extract_radius
-                        )));
-                    }
-                }
-            } else if !matches!(snap.phase, WavePhase::Lobby | WavePhase::Intermission) {
-                return Err(CoreError::Validation(
-                    "extract is available in a Safe Zone or during wave intermission".into(),
-                ));
-            }
+        if sector.zone_kind != ZoneKind::SafeZone
+            && !snap.open_sector_mode
+            && !matches!(snap.phase, WavePhase::Lobby | WavePhase::Intermission)
+        {
+            return Err(CoreError::Validation(
+                "extract is available in a Safe Zone or during wave intermission".into(),
+            ));
         }
         let out = ctx
             .store
@@ -3110,7 +3093,7 @@ impl CommandHandler for CrateCmd {
         parsed: &ParsedCommand,
         ctx: &CommandContext,
     ) -> CoreResult<CommandOutput> {
-        let (actor_id, _) = require_player_and_sector(caller, ctx).await?;
+        let (actor_id, sector) = require_player_and_sector(caller, ctx).await?;
         let sub = parsed
             .args
             .first()
@@ -3140,7 +3123,7 @@ impl CommandHandler for CrateCmd {
                     .ok_or_else(|| CoreError::Validation("usage: /crate claim <crate_id>".into()))?;
                 let msg = ctx
                     .server
-                    .claim_supply_crate(actor_id, crate_id, 12.0)
+                    .claim_supply_crate(actor_id, crate_id, sector.supply_crate_claim_distance)
                     .await?;
                 Ok(CommandOutput::ok(vec![msg]))
             }
@@ -3366,7 +3349,7 @@ impl CommandHandler for SectorCmd {
                         format!("Sector: {} ({:?}, Tier {})", ctx.server.server_id(), sector_cfg.zone_kind, sector_cfg.sector_tier),
                         format!("  Loop Mode: {:?} | Loot: {:.2}x | Drop Chance: {:.0}%", sector_cfg.loop_mode, sector_cfg.loot_multiplier, sector_cfg.loot_drop_chance * 100.0),
                         format!("  Death Loss: {:.0}% carried, {:.0}% bag (Banked cash: 0% lost)", sector_cfg.death_carried_loss_pct * 100.0, sector_cfg.death_bag_loss_pct * 100.0),
-                        format!("  Extract: ({:.0}, {:.0}) radius {:.0}m (require zone: {})", sector_cfg.extract_zone_x, sector_cfg.extract_zone_z, sector_cfg.extract_radius, sector_cfg.extract_require_zone),
+                        format!("  Supply Crate Claim Range: {:.0}m", sector_cfg.supply_crate_claim_distance),
                     ]));
                 };
                 let carried_loss = def
@@ -3520,8 +3503,6 @@ mod tests {
                 supply_crates: vec![],
                 open_sector_mode: true,
                 threat_level: 1,
-                extract_zone: zs_core::Vec3::new(22.0, 0.0, -22.0),
-                extract_radius: 8.0,
             }
         }
         async fn reload_content(&self) -> CoreResult<String> {

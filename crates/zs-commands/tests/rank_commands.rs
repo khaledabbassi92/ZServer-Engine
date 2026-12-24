@@ -63,8 +63,6 @@ impl ServerControlBridge for Bridge {
             supply_crates: vec![],
             open_sector_mode: true,
             threat_level: 1,
-            extract_zone: zs_core::Vec3::new(22.0, 0.0, -22.0),
-            extract_radius: 8.0,
         }
     }
     async fn reload_content(&self) -> CoreResult<String> {

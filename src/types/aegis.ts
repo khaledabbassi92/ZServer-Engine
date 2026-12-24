@@ -126,10 +126,7 @@ export interface SectorConfigSummary {
   bio_filter_duration_secs: number;
   loop_mode?: 'open_sector' | 'waves';
   open_sector_target_zombies?: number;
-  extract_require_zone?: boolean;
-  extract_zone_x?: number;
-  extract_zone_z?: number;
-  extract_radius?: number;
+  supply_crate_claim_distance?: number;
 }
 
 export interface PlayerWalletSummary {
@@ -242,8 +239,6 @@ export interface WorldSnapshot {
   supply_crates?: SupplyCrateState[];
   open_sector_mode?: boolean;
   threat_level?: number;
-  extract_zone?: Vec3;
-  extract_radius?: number;
 }
 
 export interface WorldStateResponse {

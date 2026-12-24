@@ -37,20 +37,25 @@ impl SqliteStore {
                 }
             }
         }
+        // `foreign_keys` and `busy_timeout` are per-connection in SQLite, so apply them
+        // to every pooled connection rather than only the first one checked out.
         let pool = SqlitePoolOptions::new()
             .max_connections(max_connections)
+            .after_connect(|conn, _meta| {
+                Box::pin(async move {
+                    sqlx::query("PRAGMA foreign_keys = ON;")
+                        .execute(&mut *conn)
+                        .await?;
+                    sqlx::query("PRAGMA busy_timeout = 5000;")
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok(())
+                })
+            })
             .connect(url)
             .await
             .map_err(|e| CoreError::Persistence(format!("sqlite connect failed: {e}")))?;
 
-        sqlx::query("PRAGMA foreign_keys = ON;")
-            .execute(&pool)
-            .await
-            .map_err(|e| CoreError::Persistence(format!("pragma failed: {e}")))?;
-        sqlx::query("PRAGMA busy_timeout = 5000;")
-            .execute(&pool)
-            .await
-            .map_err(|e| CoreError::Persistence(format!("pragma busy_timeout failed: {e}")))?;
         if !url.contains(":memory:") {
             sqlx::query("PRAGMA journal_mode = WAL;")
                 .execute(&pool)
@@ -60,8 +65,100 @@ impl SqliteStore {
 
         let store = Self { pool };
         store.migrate().await?;
+        store.ensure_economy_schema().await?;
         store.expire_stale_ranks().await?;
         Ok(store)
+    }
+
+    /// Auto-repairs older local databases created before `player_wallets.bank_cash` was renamed
+    /// to `banked_cash` (when an earlier migration also claimed version 3), preserving balances
+    /// and guaranteeing all economy tables and indexes exist.
+    async fn ensure_economy_schema(&self) -> CoreResult<()> {
+        let rows = sqlx::query("PRAGMA table_info(player_wallets)")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_err)?;
+        let cols: std::collections::HashSet<String> = rows
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect();
+
+        if !cols.is_empty() {
+            if cols.contains("bank_cash") && !cols.contains("banked_cash") {
+                let carried_expr = if cols.contains("carried_cash") {
+                    "MAX(0, COALESCE(carried_cash, 0))"
+                } else {
+                    "0"
+                };
+                let stash_expr = if cols.contains("stash_slots") {
+                    "MAX(1, COALESCE(stash_slots, 32))"
+                } else {
+                    "32"
+                };
+                let updated_expr = if cols.contains("updated_at") {
+                    "COALESCE(updated_at, ?)"
+                } else {
+                    "?"
+                };
+                let now_str = Utc::now().to_rfc3339();
+                let copy_sql = format!(
+                    "INSERT INTO player_wallets_v2 (account_id, banked_cash, carried_cash, stash_slots, updated_at)
+                     SELECT account_id, MAX(0, COALESCE(bank_cash, 0)), {carried_expr}, {stash_expr}, {updated_expr}
+                     FROM player_wallets
+                     WHERE EXISTS (SELECT 1 FROM accounts a WHERE a.id = player_wallets.account_id)"
+                );
+
+                let mut tx = begin_write(&self.pool).await?;
+                sqlx::query(
+                    "CREATE TABLE player_wallets_v2 (
+                        account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                        banked_cash INTEGER NOT NULL DEFAULT 250 CHECK (banked_cash >= 0),
+                        carried_cash INTEGER NOT NULL DEFAULT 0 CHECK (carried_cash >= 0),
+                        stash_slots INTEGER NOT NULL DEFAULT 32 CHECK (stash_slots >= 1),
+                        updated_at TEXT NOT NULL
+                    )",
+                )
+                .execute(&mut *tx)
+                .await
+                .map_err(map_err)?;
+                sqlx::query(&copy_sql)
+                    .bind(&now_str)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_err)?;
+                sqlx::query("DROP TABLE player_wallets")
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_err)?;
+                sqlx::query("ALTER TABLE player_wallets_v2 RENAME TO player_wallets")
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_err)?;
+                tx.commit().await.map_err(map_err)?;
+                tracing::warn!(
+                    "auto-migrated legacy player_wallets.bank_cash column to banked_cash"
+                );
+            } else if !cols.contains("stash_slots") {
+                sqlx::query(
+                    "ALTER TABLE player_wallets ADD COLUMN stash_slots INTEGER NOT NULL DEFAULT 32 CHECK (stash_slots >= 1)",
+                )
+                .execute(&self.pool)
+                .await
+                .map_err(map_err)?;
+                tracing::warn!("auto-added missing player_wallets.stash_slots column");
+            }
+        }
+
+        // Idempotent CREATE TABLE/INDEX IF NOT EXISTS ensures missing economy tables are restored.
+        for stmt in migrations::statements(include_str!(
+            "../migrations_sqlite/0003_economy_sectors.sql"
+        )) {
+            sqlx::query(&stmt)
+                .execute(&self.pool)
+                .await
+                .map_err(map_err)?;
+        }
+        Ok(())
     }
 }
 
@@ -1033,7 +1130,7 @@ impl PlatformStore for SqliteStore {
             .trim_matches('"')
             .to_string();
 
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         // Idempotent ledger insert: blocks duplicate/replayed XP events
         let ledger_res = sqlx::query(
@@ -1403,7 +1500,7 @@ impl PlatformStore for SqliteStore {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let acct_str = account_id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         sqlx::query(
             "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
@@ -1471,7 +1568,7 @@ impl PlatformStore for SqliteStore {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let acct_str = account_id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         sqlx::query(
             "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
@@ -1550,7 +1647,7 @@ impl PlatformStore for SqliteStore {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let acct_str = account_id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         sqlx::query(
             "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
@@ -1663,7 +1760,7 @@ impl PlatformStore for SqliteStore {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let acct_str = account_id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         let item = sqlite_add_item_tx(
             &mut tx,
@@ -1692,7 +1789,7 @@ impl PlatformStore for SqliteStore {
         let qty = quantity.max(1) as i64;
         let acct_str = account_id.to_string();
         let now_str = Utc::now().to_rfc3339();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         let row = sqlx::query(
             "SELECT instance_id, quantity FROM player_items
@@ -1742,7 +1839,7 @@ impl PlatformStore for SqliteStore {
         let acct_str = account_id.to_string();
         let inst_str = instance_id.to_string();
         let now_str = Utc::now().to_rfc3339();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         let exists = sqlx::query(
             "SELECT instance_id FROM player_items WHERE instance_id = ? AND account_id = ?",
@@ -1798,7 +1895,7 @@ impl PlatformStore for SqliteStore {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let acct_str = account_id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         sqlx::query(
             "INSERT OR IGNORE INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
@@ -1870,7 +1967,7 @@ impl PlatformStore for SqliteStore {
         let now_str = Utc::now().to_rfc3339();
         let acct_str = account_id.to_string();
         let inst_str = instance_id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         let row = sqlx::query(
             "SELECT quantity FROM player_items WHERE instance_id = ? AND account_id = ?",
@@ -1950,7 +2047,7 @@ impl PlatformStore for SqliteStore {
     ) -> CoreResult<(i32, i64)> {
         let now_str = Utc::now().to_rfc3339();
         let acct_str = account_id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         let rows = sqlx::query(
             "SELECT instance_id, durability, max_durability FROM player_items
@@ -2030,7 +2127,7 @@ impl PlatformStore for SqliteStore {
     ) -> CoreResult<()> {
         let now_str = Utc::now().to_rfc3339();
         let acct_str = account_id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         if carried_cash_lost > 0 || banked_repair_fee > 0 {
             sqlx::query(
@@ -2159,7 +2256,7 @@ impl PlatformStore for SqliteStore {
         let seller_str = seller_id.to_string();
         let inst_str = instance_id.to_string();
         let listing_id = Uuid::now_v7();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         let row = sqlx::query(
             "SELECT item_id, quantity FROM player_items WHERE instance_id = ? AND account_id = ? AND location != 'equipped'",
@@ -2240,7 +2337,7 @@ impl PlatformStore for SqliteStore {
         let now_str = now.to_rfc3339();
         let buyer_str = buyer_id.to_string();
         let list_str = listing_id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         let row = sqlx::query(
             "SELECT seller_account_id, item_instance_id, item_id, quantity, price_cash, created_at
@@ -2444,7 +2541,7 @@ impl PlatformStore for SqliteStore {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let tid_str = trade_id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         let row = sqlx::query(
             "SELECT from_account_id, to_account_id, offered_cash, requested_cash, offered_item_instance_id, requested_item_instance_id, created_at
@@ -2649,7 +2746,7 @@ impl PlatformStore for SqliteStore {
         let m_str = mod_instance_id.to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         let w_row = sqlx::query(
             "SELECT instance_id, account_id, item_id, quantity, location, durability, max_durability, mods_json, equipped_slot, updated_at
@@ -2745,7 +2842,7 @@ impl PlatformStore for SqliteStore {
         let w_str = weapon_instance_id.to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         let w_row = sqlx::query(
             "SELECT instance_id, account_id, item_id, quantity, location, durability, max_durability, mods_json, equipped_slot, updated_at
@@ -2807,7 +2904,7 @@ impl PlatformStore for SqliteStore {
         let acct_str = account_id.to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let mut tx = begin_write(&self.pool).await?;
 
         let cur = sqlx::query(
             "SELECT banked_cash, carried_cash, stash_slots FROM player_wallets WHERE account_id = ?",
@@ -3094,5 +3191,67 @@ mod tests {
         assert_eq!(stats.total_xp, 50);
         assert_eq!(stats.kills, 1);
         assert_eq!(stats.headshots, 1);
+    }
+
+    #[tokio::test]
+    async fn repairs_legacy_bank_cash_wallet_schema() {
+        let store = SqliteStore::connect("sqlite::memory:", 1).await.unwrap();
+        let pw = hash_password("SecurePass99!").unwrap();
+        let acct = store
+            .create_account("LegacyRunner", &pw, "RECON-ASSET")
+            .await
+            .unwrap();
+
+        // Simulate an older DB where migration version 3 created `bank_cash` instead of `banked_cash`
+        // and omitted newer economy tables.
+        for stmt in [
+            "DROP TABLE IF EXISTS trade_offers",
+            "DROP TABLE IF EXISTS market_listings",
+            "DROP TABLE IF EXISTS player_items",
+            "DROP TABLE IF EXISTS currency_ledger",
+            "DROP TABLE IF EXISTS player_wallets",
+            "CREATE TABLE player_wallets (
+                account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                bank_cash INTEGER NOT NULL DEFAULT 250 CHECK (bank_cash >= 0),
+                carried_cash INTEGER NOT NULL DEFAULT 0 CHECK (carried_cash >= 0),
+                lifetime_earned INTEGER NOT NULL DEFAULT 0,
+                lifetime_lost INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            )",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO player_wallets (account_id, bank_cash, carried_cash, updated_at)
+             VALUES (?, 777, 123, ?)",
+        )
+        .bind(acct.id.to_string())
+        .bind(Utc::now().to_rfc3339())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        store.ensure_economy_schema().await.unwrap();
+
+        let wallet = store.get_wallet(acct.id, 32, 250).await.unwrap();
+        assert_eq!(wallet.banked_cash, 777);
+        assert_eq!(wallet.carried_cash, 123);
+        assert_eq!(wallet.stash_slots, 32);
+
+        let applied = store
+            .adjust_currency(
+                Uuid::now_v7(),
+                acct.id,
+                "sector-01-alpha",
+                CurrencySource::SupplyCrate,
+                0,
+                50,
+            )
+            .await
+            .unwrap();
+        assert!(applied);
+        let updated = store.get_wallet(acct.id, 32, 250).await.unwrap();
+        assert_eq!(updated.carried_cash, 173);
+        assert!(store.list_items(acct.id, None).await.unwrap().is_empty());
     }
 }

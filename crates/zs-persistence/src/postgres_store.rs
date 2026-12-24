@@ -32,8 +32,58 @@ impl PostgresStore {
 
         let store = Self { pool };
         store.migrate().await?;
+        store.ensure_economy_schema().await?;
         store.expire_stale_ranks().await?;
         Ok(store)
+    }
+
+    /// Auto-repairs older PostgreSQL databases created before `player_wallets.bank_cash` was
+    /// renamed to `banked_cash`, and guarantees all economy tables and indexes exist.
+    async fn ensure_economy_schema(&self) -> CoreResult<()> {
+        let rows = sqlx::query(
+            "SELECT column_name
+             FROM information_schema.columns
+             WHERE table_schema = current_schema()
+               AND table_name = 'player_wallets'",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_err)?;
+        let cols: std::collections::HashSet<String> = rows
+            .into_iter()
+            .map(|r| r.get::<String, _>("column_name"))
+            .collect();
+
+        if !cols.is_empty() {
+            if cols.contains("bank_cash") && !cols.contains("banked_cash") {
+                sqlx::query("ALTER TABLE player_wallets RENAME COLUMN bank_cash TO banked_cash")
+                    .execute(&self.pool)
+                    .await
+                    .map_err(map_err)?;
+                tracing::warn!(
+                    "auto-migrated legacy postgres player_wallets.bank_cash column to banked_cash"
+                );
+            }
+            if !cols.contains("stash_slots") {
+                sqlx::query(
+                    "ALTER TABLE player_wallets ADD COLUMN IF NOT EXISTS stash_slots INTEGER NOT NULL DEFAULT 32 CHECK (stash_slots >= 1)",
+                )
+                .execute(&self.pool)
+                .await
+                .map_err(map_err)?;
+                tracing::warn!("auto-added missing postgres player_wallets.stash_slots column");
+            }
+        }
+
+        for stmt in migrations::statements(include_str!(
+            "../migrations_postgres/0003_economy_sectors.sql"
+        )) {
+            sqlx::query(&stmt)
+                .execute(&self.pool)
+                .await
+                .map_err(map_err)?;
+        }
+        Ok(())
     }
 }
 
