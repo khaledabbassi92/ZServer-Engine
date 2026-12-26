@@ -32,6 +32,7 @@ pub fn register_builtin_commands(engine: &mut CommandEngine) {
     engine.register(Arc::new(ServerCmd::new()));
     engine.register(Arc::new(WalletCmd::new()));
     engine.register(Arc::new(BankCmd::new()));
+    engine.register(Arc::new(PayCmd::new()));
     engine.register(Arc::new(ExtractCmd::new()));
     engine.register(Arc::new(StashCmd::new()));
     engine.register(Arc::new(EquipCmd::new()));
@@ -2122,6 +2123,104 @@ impl CommandHandler for BankCmd {
     }
 }
 
+// --- /pay ---
+struct PayCmd {
+    spec: CommandSpec,
+}
+impl PayCmd {
+    fn new() -> Self {
+        Self {
+            spec: CommandSpec {
+                name: "pay".into(),
+                aliases: vec!["send".into(), "transfer".into()],
+                category: CommandCategory::Progression,
+                permission: None,
+                usage: "/pay <username> <amount> [banked|carried]".into(),
+                description: "Send cash directly to another player (supports --dry-run).".into(),
+                cooldown_secs: 2,
+                requires_confirm: false,
+            },
+        }
+    }
+}
+#[async_trait]
+impl CommandHandler for PayCmd {
+    fn spec(&self) -> &CommandSpec {
+        &self.spec
+    }
+    async fn execute(
+        &self,
+        caller: &CommandCaller,
+        parsed: &ParsedCommand,
+        ctx: &CommandContext,
+    ) -> CoreResult<CommandOutput> {
+        let (actor_id, sector) = require_player_and_sector(caller, ctx).await?;
+        if !sector.allow_trade {
+            return Err(CoreError::Validation(
+                "player transfers are disabled on this server".into(),
+            ));
+        }
+        let username = parsed.args.first().ok_or_else(|| {
+            CoreError::Validation("usage: /pay <username> <amount> [banked|carried]".into())
+        })?;
+        let amount: i64 = parsed
+            .args
+            .get(1)
+            .and_then(|s| s.parse().ok())
+            .filter(|&a| a > 0)
+            .ok_or_else(|| CoreError::Validation("amount must be a positive integer".into()))?;
+        let bucket = parsed
+            .args
+            .get(2)
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_else(|| "banked".into());
+        let use_banked = match bucket.as_str() {
+            "banked" | "bank" => true,
+            "carried" | "carry" => false,
+            _ => {
+                return Err(CoreError::Validation(
+                    "bucket must be `banked` or `carried`".into(),
+                ))
+            }
+        };
+        let target = resolve_target_account(ctx, username).await?;
+        if target.id == actor_id {
+            return Err(CoreError::Validation("cannot pay yourself".into()));
+        }
+        let bucket_label = if use_banked { "banked" } else { "carried" };
+        if parsed.dry_run {
+            let wallet = ctx
+                .store
+                .get_wallet(actor_id, sector.base_stash_slots, sector.starting_banked_cash)
+                .await?;
+            let current = if use_banked {
+                wallet.banked_cash
+            } else {
+                wallet.carried_cash
+            };
+            return Ok(CommandOutput::dry_run(vec![format!(
+                "DRY-RUN: Would send ${amount} ({bucket_label}) to {}. Balance: ${current} -> ${}.",
+                target.username,
+                current - amount
+            )]));
+        }
+        let (sender_wallet, _) = ctx
+            .store
+            .transfer_currency(
+                actor_id,
+                target.id,
+                ctx.server.server_id(),
+                use_banked,
+                amount,
+            )
+            .await?;
+        Ok(CommandOutput::ok(vec![format!(
+            "Paid ${amount} ({bucket_label}) to {}. Your balance: banked=${}, carried=${}.",
+            target.username, sender_wallet.banked_cash, sender_wallet.carried_cash
+        )]))
+    }
+}
+
 // --- /extract ---
 struct ExtractCmd {
     spec: CommandSpec,
@@ -2770,7 +2869,7 @@ impl MarketCmd {
                 aliases: vec!["ah".into(), "flea".into()],
                 category: CommandCategory::Progression,
                 permission: None,
-                usage: "/market <list|sell <prefix|item_id> <price>|buy <id>|cancel <id>>".into(),
+                usage: "/market <list|mine|search <query>|sell <prefix|item_id> <price>|buy <id>|cancel <id>>".into(),
                 description: "Global flea market for player-listed loot and gear.".into(),
                 cooldown_secs: 1,
                 requires_confirm: false,
@@ -2808,6 +2907,64 @@ impl CommandHandler for MarketCmd {
                     "Flea Market ({} open, fee {:.0}%):",
                     listings.len(),
                     sector.market_fee_pct * 100.0
+                )];
+                for l in listings {
+                    lines.push(format!(
+                        "  [{}] {:<18} x{:<2} ${}",
+                        short_uuid(l.listing_id),
+                        l.item_id,
+                        l.quantity,
+                        l.price_cash
+                    ));
+                }
+                Ok(CommandOutput::ok(lines))
+            }
+            "mine" => {
+                let listings: Vec<_> = ctx
+                    .store
+                    .list_market_listings(50)
+                    .await?
+                    .into_iter()
+                    .filter(|l| l.seller_account_id == actor_id)
+                    .collect();
+                if listings.is_empty() {
+                    return Ok(CommandOutput::ok(vec![
+                        "You have no active market listings.".into(),
+                    ]));
+                }
+                let mut lines = vec![format!("Your Market Listings ({}):", listings.len())];
+                for l in listings {
+                    lines.push(format!(
+                        "  [{}] {:<18} x{:<2} ${}",
+                        short_uuid(l.listing_id),
+                        l.item_id,
+                        l.quantity,
+                        l.price_cash
+                    ));
+                }
+                Ok(CommandOutput::ok(lines))
+            }
+            "search" => {
+                let query = parsed
+                    .args
+                    .get(1)
+                    .ok_or_else(|| CoreError::Validation("usage: /market search <query>".into()))?
+                    .to_ascii_lowercase();
+                let listings: Vec<_> = ctx
+                    .store
+                    .list_market_listings(50)
+                    .await?
+                    .into_iter()
+                    .filter(|l| l.item_id.to_ascii_lowercase().contains(&query))
+                    .collect();
+                if listings.is_empty() {
+                    return Ok(CommandOutput::ok(vec![format!(
+                        "No active market listings match `{query}`."
+                    )]));
+                }
+                let mut lines = vec![format!(
+                    "Market Search `{query}` ({} match(es)):",
+                    listings.len()
                 )];
                 for l in listings {
                     lines.push(format!(
@@ -2889,7 +3046,7 @@ impl CommandHandler for MarketCmd {
                 )]))
             }
             _ => Err(CoreError::Validation(
-                "usage: /market <list|sell <prefix|item_id> <price>|buy <id>|cancel <id>>".into(),
+                "usage: /market <list|mine|search <query>|sell <prefix|item_id> <price>|buy <id>|cancel <id>>".into(),
             )),
         }
     }
@@ -3136,8 +3293,8 @@ impl EconomyCmd {
                 aliases: vec!["econ".into()],
                 category: CommandCategory::Server,
                 permission: Some("admin.economy.manage".into()),
-                usage: "/economy <overview|give <username> <amount> [banked|carried]>".into(),
-                description: "Inspect persistent economy totals or grant/deduct player cash.".into(),
+                usage: "/economy <overview|give|take|set|inspect|item give|market cancel> ...".into(),
+                description: "Inspect economy totals, adjust/set/reduce player cash, grant items, and moderate listings.".into(),
                 cooldown_secs: 1,
                 requires_confirm: false,
             },
@@ -3230,8 +3387,339 @@ impl CommandHandler for EconomyCmd {
                     target.username, updated.banked_cash, updated.carried_cash
                 )]))
             }
+            "take" | "reduce" | "deduct" | "remove" => {
+                let username = parsed.args.get(1).ok_or_else(|| {
+                    CoreError::Validation(
+                        "usage: /economy take <username> <amount|all> [banked|carried]".into(),
+                    )
+                })?;
+                let amount_str = parsed.args.get(2).ok_or_else(|| {
+                    CoreError::Validation(
+                        "usage: /economy take <username> <amount|all> [banked|carried]".into(),
+                    )
+                })?;
+                let bucket = parsed
+                    .args
+                    .get(3)
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_else(|| "banked".into());
+                let is_banked = match bucket.as_str() {
+                    "banked" | "bank" => true,
+                    "carried" | "carry" => false,
+                    _ => {
+                        return Err(CoreError::Validation(
+                            "bucket must be `banked` or `carried`".into(),
+                        ))
+                    }
+                };
+                let target = resolve_target_account(ctx, username).await?;
+                let sector = ctx.server.sector_config().await;
+                let wallet = ctx
+                    .store
+                    .get_wallet(
+                        target.id,
+                        sector.base_stash_slots,
+                        sector.starting_banked_cash,
+                    )
+                    .await?;
+                let current = if is_banked {
+                    wallet.banked_cash
+                } else {
+                    wallet.carried_cash
+                };
+                let take_amount: i64 = if amount_str.eq_ignore_ascii_case("all") {
+                    current
+                } else {
+                    amount_str
+                        .parse()
+                        .ok()
+                        .filter(|&a| a > 0)
+                        .ok_or_else(|| {
+                            CoreError::Validation("amount must be a positive integer or `all`".into())
+                        })?
+                };
+                if take_amount <= 0 {
+                    return Ok(CommandOutput::ok(vec![format!(
+                        "{} already has $0 in {bucket}.",
+                        target.username
+                    )]));
+                }
+                let (d_banked, d_carried) = if is_banked {
+                    (-take_amount, 0)
+                } else {
+                    (0, -take_amount)
+                };
+                let applied = ctx
+                    .store
+                    .adjust_currency(
+                        uuid::Uuid::now_v7(),
+                        target.id,
+                        ctx.server.server_id(),
+                        CurrencySource::AdminGrant,
+                        d_banked,
+                        d_carried,
+                    )
+                    .await?;
+                if !applied {
+                    return Err(CoreError::Conflict("currency deduction was not applied".into()));
+                }
+                let updated = ctx
+                    .store
+                    .get_wallet(
+                        target.id,
+                        sector.base_stash_slots,
+                        sector.starting_banked_cash,
+                    )
+                    .await?;
+                let label = if is_banked { "banked" } else { "carried" };
+                Ok(CommandOutput::ok(vec![format!(
+                    "Reduced {} ({label}) by -${take_amount}. Now banked=${}, carried=${}.",
+                    target.username, updated.banked_cash, updated.carried_cash
+                )]))
+            }
+            "set" => {
+                let username = parsed.args.get(1).ok_or_else(|| {
+                    CoreError::Validation(
+                        "usage: /economy set <username> <amount> [banked|carried]".into(),
+                    )
+                })?;
+                let desired: i64 = parsed
+                    .args
+                    .get(2)
+                    .and_then(|s| s.parse().ok())
+                    .filter(|&a| a >= 0)
+                    .ok_or_else(|| {
+                        CoreError::Validation("amount must be a non-negative integer".into())
+                    })?;
+                let bucket = parsed
+                    .args
+                    .get(3)
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_else(|| "banked".into());
+                let is_banked = match bucket.as_str() {
+                    "banked" | "bank" => true,
+                    "carried" | "carry" => false,
+                    _ => {
+                        return Err(CoreError::Validation(
+                            "bucket must be `banked` or `carried`".into(),
+                        ))
+                    }
+                };
+                let target = resolve_target_account(ctx, username).await?;
+                let sector = ctx.server.sector_config().await;
+                let wallet = ctx
+                    .store
+                    .get_wallet(
+                        target.id,
+                        sector.base_stash_slots,
+                        sector.starting_banked_cash,
+                    )
+                    .await?;
+                let current = if is_banked {
+                    wallet.banked_cash
+                } else {
+                    wallet.carried_cash
+                };
+                let delta = desired - current;
+                let label = if is_banked { "banked" } else { "carried" };
+                if delta == 0 {
+                    return Ok(CommandOutput::ok(vec![format!(
+                        "{} ({label}) is already ${desired}.",
+                        target.username
+                    )]));
+                }
+                let (d_banked, d_carried) = if is_banked { (delta, 0) } else { (0, delta) };
+                ctx.store
+                    .adjust_currency(
+                        uuid::Uuid::now_v7(),
+                        target.id,
+                        ctx.server.server_id(),
+                        CurrencySource::AdminGrant,
+                        d_banked,
+                        d_carried,
+                    )
+                    .await?;
+                let updated = ctx
+                    .store
+                    .get_wallet(
+                        target.id,
+                        sector.base_stash_slots,
+                        sector.starting_banked_cash,
+                    )
+                    .await?;
+                Ok(CommandOutput::ok(vec![format!(
+                    "Set {} ({label}) to ${desired} ({delta:+}). Now banked=${}, carried=${}.",
+                    target.username, updated.banked_cash, updated.carried_cash
+                )]))
+            }
+            "inspect" => {
+                let username = parsed.args.get(1).ok_or_else(|| {
+                    CoreError::Validation("usage: /economy inspect <username>".into())
+                })?;
+                let target = resolve_target_account(ctx, username).await?;
+                let sector = ctx.server.sector_config().await;
+                let wallet = ctx
+                    .store
+                    .get_wallet(
+                        target.id,
+                        sector.base_stash_slots,
+                        sector.starting_banked_cash,
+                    )
+                    .await?;
+                let items = ctx.store.list_items(target.id, None).await?;
+                let listings: Vec<_> = ctx
+                    .store
+                    .list_market_listings(50)
+                    .await?
+                    .into_iter()
+                    .filter(|l| l.seller_account_id == target.id)
+                    .collect();
+                let mut lines = vec![
+                    format!("Economy Inspect: {}", target.username),
+                    format!(
+                        "  Wallet: banked=${}, carried=${}, stash_slots={}",
+                        wallet.banked_cash, wallet.carried_cash, wallet.stash_slots
+                    ),
+                    format!("  Items ({}):", items.len()),
+                ];
+                for it in items.iter().take(15) {
+                    lines.push(format!(
+                        "    [{}] {:<18} x{:<2} ({})",
+                        short_uuid(it.instance_id),
+                        it.item_id,
+                        it.quantity,
+                        it.location.as_str()
+                    ));
+                }
+                if items.len() > 15 {
+                    lines.push(format!("    ... and {} more", items.len() - 15));
+                }
+                lines.push(format!("  Open Market Listings ({}):", listings.len()));
+                for l in listings.iter().take(10) {
+                    lines.push(format!(
+                        "    [{}] {:<18} x{:<2} ${}",
+                        short_uuid(l.listing_id),
+                        l.item_id,
+                        l.quantity,
+                        l.price_cash
+                    ));
+                }
+                Ok(CommandOutput::ok(lines))
+            }
+            "item" => {
+                let action = parsed
+                    .args
+                    .get(1)
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if action != "give" {
+                    return Err(CoreError::Validation(
+                        "usage: /economy item give <username> <item_id> [qty] [bag|stash]".into(),
+                    ));
+                }
+                let username = parsed.args.get(2).ok_or_else(|| {
+                    CoreError::Validation(
+                        "usage: /economy item give <username> <item_id> [qty] [bag|stash]".into(),
+                    )
+                })?;
+                let item_id = parsed
+                    .args
+                    .get(3)
+                    .ok_or_else(|| {
+                        CoreError::Validation(
+                            "usage: /economy item give <username> <item_id> [qty] [bag|stash]"
+                                .into(),
+                        )
+                    })?
+                    .to_ascii_uppercase();
+                let qty: u32 = parsed
+                    .args
+                    .get(4)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(1)
+                    .clamp(1, 50);
+                let dest = match parsed
+                    .args
+                    .get(5)
+                    .map(|s| s.to_ascii_lowercase())
+                    .as_deref()
+                {
+                    Some("bag") => ItemLocation::Bag,
+                    Some("stash") | None => ItemLocation::Stash,
+                    _ => {
+                        return Err(CoreError::Validation(
+                            "destination must be `bag` or `stash`".into(),
+                        ))
+                    }
+                };
+                let catalog = ctx.server.content_items().await;
+                let def = catalog
+                    .get(&item_id)
+                    .ok_or_else(|| CoreError::NotFound(format!("unknown item `{item_id}`")))?;
+                let target = resolve_target_account(ctx, username).await?;
+                let granted = ctx
+                    .store
+                    .add_item(
+                        target.id,
+                        &def.id,
+                        qty,
+                        dest,
+                        def.max_durability,
+                        def.max_stack,
+                    )
+                    .await?;
+                Ok(CommandOutput::ok(vec![format!(
+                    "Granted {qty}x {} [{}] to {} ({}).",
+                    def.display_name,
+                    short_uuid(granted.instance_id),
+                    target.username,
+                    dest.as_str()
+                )]))
+            }
+            "market" => {
+                let action = parsed
+                    .args
+                    .get(1)
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if action != "cancel" {
+                    return Err(CoreError::Validation(
+                        "usage: /economy market cancel <listing_id_prefix>".into(),
+                    ));
+                }
+                let prefix = parsed
+                    .args
+                    .get(2)
+                    .ok_or_else(|| {
+                        CoreError::Validation(
+                            "usage: /economy market cancel <listing_id_prefix>".into(),
+                        )
+                    })?
+                    .to_ascii_lowercase();
+                let listings = ctx.store.list_market_listings(50).await?;
+                let listing = listings
+                    .iter()
+                    .find(|l| {
+                        l.listing_id
+                            .to_string()
+                            .to_ascii_lowercase()
+                            .starts_with(&prefix)
+                    })
+                    .ok_or_else(|| {
+                        CoreError::NotFound(format!("active listing `{prefix}` not found"))
+                    })?;
+                ctx.store
+                    .cancel_market_listing(listing.seller_account_id, listing.listing_id)
+                    .await?;
+                Ok(CommandOutput::ok(vec![format!(
+                    "Cancelled market listing [{}] ({}x {}).",
+                    short_uuid(listing.listing_id),
+                    listing.quantity,
+                    listing.item_id
+                )]))
+            }
             _ => Err(CoreError::Validation(
-                "usage: /economy <overview|give <username> <amount> [banked|carried]>".into(),
+                "usage: /economy <overview|give|take|set|inspect|item give|market cancel> ...".into(),
             )),
         }
     }

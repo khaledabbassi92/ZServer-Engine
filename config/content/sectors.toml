@@ -13,6 +13,18 @@ death_bag_loss_pct = 0.0
 description = "Protected trading outpost. Bank cash, gear up, repair, trade, and deploy to a sector."
 
 [[sectors]]
+id = "sector-training"
+display_name = "TRAINING // SANDBOX RANGE"
+zone_kind = "quarantine_sector"
+tier = 0
+loot_multiplier = 0.50
+loot_drop_chance = 0.50
+death_carried_loss_pct = 0.0
+death_bag_loss_pct = 0.0
+target_active_zombies = 4
+description = "Zero-loss practice sector. Test looting, /extract, /shop, /pay, /market, /trade, and /mod safely."
+
+[[sectors]]
 id = "sector-01-alpha"
 display_name = "SECTOR-01 // CONTAINMENT ALPHA"
 zone_kind = "quarantine_sector"

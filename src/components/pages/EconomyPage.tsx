@@ -17,8 +17,14 @@ export function EconomyPage({ onRefresh }: EconomyPageProps) {
   const [notice, setNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
 
   const [username, setUsername] = useState('');
+  const [cashMode, setCashMode] = useState<'give' | 'take' | 'set'>('give');
   const [amount, setAmount] = useState('500');
   const [bucket, setBucket] = useState<'banked' | 'carried'>('banked');
+  const [itemUser, setItemUser] = useState('');
+  const [itemId, setItemId] = useState('');
+  const [itemQty, setItemQty] = useState('1');
+  const [itemDest, setItemDest] = useState<'stash' | 'bag'>('stash');
+  const [itemNotice, setItemNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loadEconomy = useCallback(async () => {
@@ -43,19 +49,41 @@ export function EconomyPage({ onRefresh }: EconomyPageProps) {
     e.preventDefault();
     setNotice(null);
     const cleanUser = username.trim();
-    const parsedAmount = Number(amount);
+    const trimmedAmount = amount.trim();
     if (!cleanUser) {
       setNotice({ tone: 'error', text: 'Enter a player username.' });
       return;
     }
-    if (!Number.isInteger(parsedAmount) || parsedAmount === 0) {
-      setNotice({ tone: 'error', text: 'Enter a non-zero integer amount.' });
-      return;
+
+    let cmd = '';
+    if (cashMode === 'take' && trimmedAmount.toLowerCase() === 'all') {
+      cmd = `/economy take ${cleanUser} all ${bucket}`;
+    } else {
+      const parsedAmount = Number(trimmedAmount);
+      if (cashMode === 'set') {
+        if (!Number.isInteger(parsedAmount) || parsedAmount < 0) {
+          setNotice({ tone: 'error', text: 'Enter a non-negative integer amount.' });
+          return;
+        }
+        cmd = `/economy set ${cleanUser} ${parsedAmount} ${bucket}`;
+      } else if (cashMode === 'take') {
+        if (!Number.isInteger(parsedAmount) || parsedAmount <= 0) {
+          setNotice({ tone: 'error', text: 'Enter a positive integer amount (or "all").' });
+          return;
+        }
+        cmd = `/economy take ${cleanUser} ${parsedAmount} ${bucket}`;
+      } else {
+        if (!Number.isInteger(parsedAmount) || parsedAmount === 0) {
+          setNotice({ tone: 'error', text: 'Enter a non-zero integer amount.' });
+          return;
+        }
+        cmd = `/economy give ${cleanUser} ${parsedAmount} ${bucket}`;
+      }
     }
 
     setBusy(true);
     try {
-      const res = await dispatchServerCommand(`/economy give ${cleanUser} ${parsedAmount} ${bucket}`);
+      const res = await dispatchServerCommand(cmd);
       setNotice({
         tone: res.ok ? 'ok' : 'error',
         text: res.lines.join(' ') || (res.ok ? 'Cash updated.' : 'Command failed.'),
@@ -66,6 +94,60 @@ export function EconomyPage({ onRefresh }: EconomyPageProps) {
       setNotice({
         tone: 'error',
         text: err instanceof Error ? err.message : 'Failed to adjust currency.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGrantItem(e: React.FormEvent) {
+    e.preventDefault();
+    setItemNotice(null);
+    const cleanUser = itemUser.trim();
+    const cleanItem = itemId.trim().toUpperCase();
+    const qty = Number(itemQty);
+    if (!cleanUser || !cleanItem) {
+      setItemNotice({ tone: 'error', text: 'Enter both username and item ID.' });
+      return;
+    }
+    if (!Number.isInteger(qty) || qty < 1 || qty > 50) {
+      setItemNotice({ tone: 'error', text: 'Quantity must be an integer between 1 and 50.' });
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await dispatchServerCommand(`/economy item give ${cleanUser} ${cleanItem} ${qty} ${itemDest}`);
+      setItemNotice({
+        tone: res.ok ? 'ok' : 'error',
+        text: res.lines.join(' ') || (res.ok ? 'Item granted.' : 'Command failed.'),
+      });
+      await loadEconomy();
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      setItemNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Failed to grant item.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCancelListing(listingId: string) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await dispatchServerCommand(`/economy market cancel ${listingId.slice(0, 8)}`);
+      setNotice({
+        tone: res.ok ? 'ok' : 'error',
+        text: res.lines.join(' ') || (res.ok ? 'Listing cancelled.' : 'Cancel failed.'),
+      });
+      await loadEconomy();
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Failed to cancel listing.',
       });
     } finally {
       setBusy(false);
@@ -264,57 +346,147 @@ export function EconomyPage({ onRefresh }: EconomyPageProps) {
 
       {/* Main two-column area */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        {/* Quick Cash Adjust */}
-        <section className="xl:col-span-4 border border-[#24242b] bg-[#121216]">
-          <div className="px-3.5 py-2.5 border-b border-[#24242b]">
-            <h2 className="text-[12px] font-semibold text-zinc-200">Quick Cash Grant / Deduct</h2>
-          </div>
-          <form onSubmit={(e) => void handleGiveCash(e)} className="p-3.5 flex flex-col gap-3">
-            <label className="flex flex-col gap-1 text-[11.5px]">
-              <span className="text-zinc-400">Username</span>
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="Player username"
-                className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] text-zinc-100 rounded-[2px]"
-              />
-            </label>
-            <div className="grid grid-cols-2 gap-2.5">
+        {/* Left column: Cash & Item controls */}
+        <div className="xl:col-span-4 flex flex-col gap-4">
+          <section className="border border-[#24242b] bg-[#121216]">
+            <div className="px-3.5 py-2.5 border-b border-[#24242b] flex items-center justify-between gap-2">
+              <h2 className="text-[12px] font-semibold text-zinc-200">Cash Adjust</h2>
+              <div className="flex border border-[#2a2a33] rounded-[2px] overflow-hidden text-[10.5px] font-mono">
+                {(['give', 'take', 'set'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setCashMode(mode)}
+                    className={`px-2 py-0.5 uppercase cursor-pointer transition-colors ${
+                      cashMode === mode
+                        ? 'bg-red-700 text-white'
+                        : 'bg-[#0c0c0e] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {mode}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <form onSubmit={(e) => void handleGiveCash(e)} className="p-3.5 flex flex-col gap-3">
               <label className="flex flex-col gap-1 text-[11.5px]">
-                <span className="text-zinc-400">Amount (+/-)</span>
+                <span className="text-zinc-400">Username</span>
                 <input
-                  type="number"
-                  step={1}
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] font-mono tabular-nums text-zinc-100 rounded-[2px]"
+                  type="text"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="Player username"
+                  className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] text-zinc-100 rounded-[2px]"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="flex flex-col gap-1 text-[11.5px]">
+                  <span className="text-zinc-400">
+                    {cashMode === 'take' ? 'Amount (or all)' : cashMode === 'set' ? 'Exact Balance' : 'Amount (+/-)'}
+                  </span>
+                  <input
+                    type="text"
+                    inputMode={cashMode === 'take' ? 'text' : 'numeric'}
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    placeholder={cashMode === 'take' ? '500 or all' : '500'}
+                    className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] font-mono tabular-nums text-zinc-100 rounded-[2px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[11.5px]">
+                  <span className="text-zinc-400">Bucket</span>
+                  <select
+                    value={bucket}
+                    onChange={(e) => setBucket(e.target.value as 'banked' | 'carried')}
+                    className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-2 py-1.5 text-[12px] text-zinc-100 rounded-[2px]"
+                  >
+                    <option value="banked">Banked</option>
+                    <option value="carried">Carried</option>
+                  </select>
+                </label>
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full py-1.5 bg-red-700 hover:bg-red-600 disabled:opacity-50 text-white text-[12px] font-medium rounded-[2px] cursor-pointer transition-colors"
+              >
+                {busy
+                  ? 'Applying...'
+                  : cashMode === 'take'
+                    ? 'Reduce Cash'
+                    : cashMode === 'set'
+                      ? 'Set Balance'
+                      : 'Give / Adjust Cash'}
+              </button>
+              {notice && (
+                <Notice tone={notice.tone === 'ok' ? 'ok' : 'error'}>{notice.text}</Notice>
+              )}
+            </form>
+          </section>
+
+          <section className="border border-[#24242b] bg-[#121216]">
+            <div className="px-3.5 py-2.5 border-b border-[#24242b]">
+              <h2 className="text-[12px] font-semibold text-zinc-200">Grant Item</h2>
+            </div>
+            <form onSubmit={(e) => void handleGrantItem(e)} className="p-3.5 flex flex-col gap-3">
+              <label className="flex flex-col gap-1 text-[11.5px]">
+                <span className="text-zinc-400">Username</span>
+                <input
+                  type="text"
+                  value={itemUser}
+                  onChange={(e) => setItemUser(e.target.value)}
+                  placeholder="Player username"
+                  className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] text-zinc-100 rounded-[2px]"
                 />
               </label>
               <label className="flex flex-col gap-1 text-[11.5px]">
-                <span className="text-zinc-400">Bucket</span>
-                <select
-                  value={bucket}
-                  onChange={(e) => setBucket(e.target.value as 'banked' | 'carried')}
-                  className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-2 py-1.5 text-[12px] text-zinc-100 rounded-[2px]"
-                >
-                  <option value="banked">Banked</option>
-                  <option value="carried">Carried</option>
-                </select>
+                <span className="text-zinc-400">Item ID</span>
+                <input
+                  type="text"
+                  value={itemId}
+                  onChange={(e) => setItemId(e.target.value)}
+                  placeholder="e.g. MEDKIT"
+                  className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] font-mono text-zinc-100 rounded-[2px]"
+                />
               </label>
-            </div>
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full py-1.5 bg-red-700 hover:bg-red-600 disabled:opacity-50 text-white text-[12px] font-medium rounded-[2px] cursor-pointer transition-colors"
-            >
-              {busy ? 'Applying...' : 'Apply Adjustment'}
-            </button>
-            {notice && (
-              <Notice tone={notice.tone === 'ok' ? 'ok' : 'error'}>{notice.text}</Notice>
-            )}
-          </form>
-        </section>
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="flex flex-col gap-1 text-[11.5px]">
+                  <span className="text-zinc-400">Qty (1–50)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    step={1}
+                    value={itemQty}
+                    onChange={(e) => setItemQty(e.target.value)}
+                    className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-2.5 py-1.5 text-[12px] font-mono tabular-nums text-zinc-100 rounded-[2px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[11.5px]">
+                  <span className="text-zinc-400">Destination</span>
+                  <select
+                    value={itemDest}
+                    onChange={(e) => setItemDest(e.target.value as 'stash' | 'bag')}
+                    className="bg-[#0c0c0e] border border-[#2c2c35] focus:border-red-600 focus:outline-none px-2 py-1.5 text-[12px] text-zinc-100 rounded-[2px]"
+                  >
+                    <option value="stash">Stash</option>
+                    <option value="bag">Bag</option>
+                  </select>
+                </label>
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full py-1.5 border border-[#32323c] bg-[#18181e] hover:border-red-600 disabled:opacity-50 text-zinc-100 text-[12px] font-medium rounded-[2px] cursor-pointer transition-colors"
+              >
+                {busy ? 'Granting...' : 'Grant Item'}
+              </button>
+              {itemNotice && (
+                <Notice tone={itemNotice.tone === 'ok' ? 'ok' : 'error'}>{itemNotice.text}</Notice>
+              )}
+            </form>
+          </section>
+        </div>
 
         {/* Open Market Listings */}
         <section className="xl:col-span-8 border border-[#24242b] bg-[#121216]">
@@ -343,7 +515,8 @@ export function EconomyPage({ onRefresh }: EconomyPageProps) {
                     <th className="px-3 py-2 font-medium">Item</th>
                     <th className="px-3 py-2 font-medium text-right">Qty</th>
                     <th className="px-3 py-2 font-medium text-right">Price</th>
-                    <th className="px-3.5 py-2 font-medium">Seller</th>
+                    <th className="px-3 py-2 font-medium">Seller</th>
+                    <th className="px-3.5 py-2 font-medium text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1d1d23]">
@@ -361,8 +534,18 @@ export function EconomyPage({ onRefresh }: EconomyPageProps) {
                       <td className="px-3 py-2 font-mono tabular-nums text-right text-emerald-400">
                         {fmtCash(l.price_cash)}
                       </td>
-                      <td className="px-3.5 py-2 font-mono text-[11px] text-zinc-500">
+                      <td className="px-3 py-2 font-mono text-[11px] text-zinc-500">
                         {l.seller_account_id.slice(0, 8)}
+                      </td>
+                      <td className="px-3.5 py-2 text-right">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleCancelListing(l.listing_id)}
+                          className="px-2 py-0.5 border border-[#32323c] bg-[#18181e] hover:border-red-600 text-[10.5px] text-zinc-300 hover:text-red-300 rounded-[2px] cursor-pointer disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
                       </td>
                     </tr>
                   ))}

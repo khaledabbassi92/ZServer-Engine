@@ -209,6 +209,14 @@ pub trait PlatformStore: Send + Sync {
         to_bank: bool,
         amount: i64,
     ) -> CoreResult<PlayerWallet>;
+    async fn transfer_currency(
+        &self,
+        from_id: AccountId,
+        to_id: AccountId,
+        server_id: &str,
+        use_banked: bool,
+        amount: i64,
+    ) -> CoreResult<(PlayerWallet, PlayerWallet)>;
     async fn extract_to_safe_zone(
         &self,
         account_id: AccountId,

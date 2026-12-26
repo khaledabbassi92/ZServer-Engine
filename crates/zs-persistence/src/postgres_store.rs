@@ -1530,6 +1530,168 @@ impl PlatformStore for PostgresStore {
         })
     }
 
+    async fn transfer_currency(
+        &self,
+        from_id: AccountId,
+        to_id: AccountId,
+        server_id: &str,
+        use_banked: bool,
+        amount: i64,
+    ) -> CoreResult<(PlayerWallet, PlayerWallet)> {
+        if from_id == to_id {
+            return Err(CoreError::Validation("cannot pay yourself".into()));
+        }
+        if amount <= 0 {
+            return Err(CoreError::Validation("amount must be > 0".into()));
+        }
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+
+        for acct in [from_id, to_id] {
+            sqlx::query(
+                "INSERT INTO player_wallets (account_id, banked_cash, carried_cash, stash_slots, updated_at)
+                 VALUES ($1, 250, 0, 32, $2) ON CONFLICT (account_id) DO NOTHING",
+            )
+            .bind(acct)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+        }
+
+        // Lock both wallets in deterministic UUID order to prevent concurrent transfer deadlocks.
+        sqlx::query(
+            "SELECT account_id FROM player_wallets WHERE account_id IN ($1, $2) ORDER BY account_id FOR UPDATE",
+        )
+        .bind(from_id)
+        .bind(to_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        let debit_res = if use_banked {
+            sqlx::query(
+                "UPDATE player_wallets
+                 SET banked_cash = banked_cash - $1, updated_at = $2
+                 WHERE account_id = $3 AND banked_cash >= $1",
+            )
+            .bind(amount)
+            .bind(now)
+            .bind(from_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?
+        } else {
+            sqlx::query(
+                "UPDATE player_wallets
+                 SET carried_cash = carried_cash - $1, updated_at = $2
+                 WHERE account_id = $3 AND carried_cash >= $1",
+            )
+            .bind(amount)
+            .bind(now)
+            .bind(from_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?
+        };
+
+        if debit_res.rows_affected() == 0 {
+            return Err(CoreError::Validation("insufficient funds".into()));
+        }
+
+        if use_banked {
+            sqlx::query(
+                "UPDATE player_wallets SET banked_cash = banked_cash + $1, updated_at = $2 WHERE account_id = $3",
+            )
+            .bind(amount)
+            .bind(now)
+            .bind(to_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+        } else {
+            sqlx::query(
+                "UPDATE player_wallets SET carried_cash = carried_cash + $1, updated_at = $2 WHERE account_id = $3",
+            )
+            .bind(amount)
+            .bind(now)
+            .bind(to_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+        }
+
+        let (neg_b, neg_c, pos_b, pos_c) = if use_banked {
+            (-amount, 0, amount, 0)
+        } else {
+            (0, -amount, 0, amount)
+        };
+        sqlx::query(
+            "INSERT INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(from_id)
+        .bind(server_id)
+        .bind(CurrencySource::Trade.as_str())
+        .bind(neg_b)
+        .bind(neg_c)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        sqlx::query(
+            "INSERT INTO currency_ledger (event_id, account_id, server_id, source, delta_banked, delta_carried, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(to_id)
+        .bind(server_id)
+        .bind(CurrencySource::Trade.as_str())
+        .bind(pos_b)
+        .bind(pos_c)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        let sr = sqlx::query(
+            "SELECT account_id, banked_cash, carried_cash, stash_slots, updated_at
+             FROM player_wallets WHERE account_id = $1",
+        )
+        .bind(from_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_err)?;
+        let rr = sqlx::query(
+            "SELECT account_id, banked_cash, carried_cash, stash_slots, updated_at
+             FROM player_wallets WHERE account_id = $1",
+        )
+        .bind(to_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_err)?;
+
+        tx.commit().await.map_err(map_err)?;
+        Ok((
+            PlayerWallet {
+                account_id: sr.get("account_id"),
+                banked_cash: sr.get("banked_cash"),
+                carried_cash: sr.get("carried_cash"),
+                stash_slots: sr.get::<i32, _>("stash_slots").max(1) as u32,
+                updated_at: sr.get("updated_at"),
+            },
+            PlayerWallet {
+                account_id: rr.get("account_id"),
+                banked_cash: rr.get("banked_cash"),
+                carried_cash: rr.get("carried_cash"),
+                stash_slots: rr.get::<i32, _>("stash_slots").max(1) as u32,
+                updated_at: rr.get("updated_at"),
+            },
+        ))
+    }
+
     async fn extract_to_safe_zone(
         &self,
         account_id: AccountId,
