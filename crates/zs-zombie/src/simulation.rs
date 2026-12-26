@@ -422,11 +422,13 @@ impl ZombieWorld {
         }
     }
 
-    /// Starts or advances immediately to the next wave.
+    /// Starts or advances immediately to the next threat surge.
     pub fn start_next_wave(&mut self, content: &ContentPack) -> (u32, Option<String>, Vec<String>) {
         self.wave_number += 1;
+        self.threat_level = self.wave_number;
         self.phase = WavePhase::ActiveWave;
         self.phase_timer_secs = 0.0;
+        self.surge_timer_secs = self.surge_interval_secs.max(30.0);
 
         // Revive downed players between waves at 75% HP
         for p in self.players.values_mut() {
@@ -679,75 +681,56 @@ impl ZombieWorld {
         }
 
         match self.phase {
-            WavePhase::Lobby => {
-                if self.open_sector_mode {
-                    self.phase = WavePhase::ActiveWave;
-                    self.wave_number = self.wave_number.max(1);
-                    self.threat_level = self.threat_level.max(1);
-                    self.phase_timer_secs = 0.0;
-                    self.respawn_timer_secs = 0.5;
-                    self.surge_timer_secs = self.surge_interval_secs.max(30.0);
-                    let seeded = self.enqueue_open_sector_patrol(content);
-                    if seeded > 0 {
-                        events.wave_started = Some((self.threat_level, None, Vec::new()));
-                    }
-                } else {
-                    self.phase = WavePhase::Intermission;
-                    self.phase_timer_secs = 3.0;
-                }
-            }
-            WavePhase::Intermission => {
-                if self.open_sector_mode {
-                    self.phase = WavePhase::ActiveWave;
-                    self.phase_timer_secs = 0.0;
-                } else {
-                    self.phase_timer_secs -= dt_secs;
-                    if self.phase_timer_secs <= 0.0 {
-                        let (w, ev, alerts) = self.start_next_wave(content);
-                        events.wave_started = Some((w, ev, alerts));
-                    }
+            WavePhase::Lobby | WavePhase::Intermission => {
+                self.phase = WavePhase::ActiveWave;
+                self.wave_number = self.wave_number.max(1);
+                self.threat_level = self.threat_level.max(1);
+                self.phase_timer_secs = 0.0;
+                self.respawn_timer_secs = 0.5;
+                self.surge_timer_secs = self.surge_interval_secs.max(30.0);
+                let seeded = self.enqueue_open_sector_patrol(content);
+                if seeded > 0 {
+                    events.wave_started = Some((self.threat_level, None, Vec::new()));
                 }
             }
             WavePhase::ActiveWave => {
-                if self.open_sector_mode {
-                    self.respawn_timer_secs -= dt_secs;
-                    if self.respawn_timer_secs <= 0.0 {
-                        self.enqueue_open_sector_patrol(content);
-                        self.respawn_timer_secs = self.respawn_interval_secs.max(2.0);
+                self.respawn_timer_secs -= dt_secs;
+                if self.respawn_timer_secs <= 0.0 {
+                    self.enqueue_open_sector_patrol(content);
+                    self.respawn_timer_secs = self.respawn_interval_secs.max(2.0);
+                }
+                self.surge_timer_secs -= dt_secs;
+                if self.surge_timer_secs <= 0.0 {
+                    let survivors: Vec<AccountId> = self
+                        .players
+                        .values()
+                        .filter(|p| p.alive)
+                        .map(|p| p.account_id)
+                        .collect();
+                    let event_xp = self
+                        .active_event
+                        .as_ref()
+                        .map(|e| e.xp_multiplier)
+                        .unwrap_or(1.0);
+                    if !survivors.is_empty() {
+                        events.wave_completed = Some((self.threat_level, event_xp, survivors));
                     }
-                    self.surge_timer_secs -= dt_secs;
-                    if self.surge_timer_secs <= 0.0 {
-                        let survivors: Vec<AccountId> = self
-                            .players
-                            .values()
-                            .filter(|p| p.alive)
-                            .map(|p| p.account_id)
-                            .collect();
-                        let event_xp = self
-                            .active_event
-                            .as_ref()
-                            .map(|e| e.xp_multiplier)
-                            .unwrap_or(1.0);
-                        if !survivors.is_empty() {
-                            events.wave_completed = Some((self.threat_level, event_xp, survivors));
-                        }
-                        self.threat_level = self.threat_level.saturating_add(1);
-                        self.wave_number = self.threat_level;
-                        let alerts = if self.enable_adaptation {
-                            self.hive.evaluate_wave_adaptation(&content.mutations)
-                        } else {
-                            Vec::new()
-                        };
-                        self.active_event =
-                            pick_wave_event(self.threat_level, &content.waves.events);
-                        self.enqueue_open_sector_surge(content);
-                        events.wave_started = Some((
-                            self.threat_level,
-                            self.active_event.as_ref().map(|e| e.codename.clone()),
-                            alerts,
-                        ));
-                        self.surge_timer_secs = self.surge_interval_secs.max(30.0);
-                    }
+                    self.threat_level = self.threat_level.saturating_add(1);
+                    self.wave_number = self.threat_level;
+                    let alerts = if self.enable_adaptation {
+                        self.hive.evaluate_wave_adaptation(&content.mutations)
+                    } else {
+                        Vec::new()
+                    };
+                    self.active_event =
+                        pick_wave_event(self.threat_level, &content.waves.events);
+                    self.enqueue_open_sector_surge(content);
+                    events.wave_started = Some((
+                        self.threat_level,
+                        self.active_event.as_ref().map(|e| e.codename.clone()),
+                        alerts,
+                    ));
+                    self.surge_timer_secs = self.surge_interval_secs.max(30.0);
                 }
 
                 self.tick_spawning(dt_secs, content);
@@ -787,54 +770,20 @@ impl ZombieWorld {
                 }
 
                 if self.players.values().all(|p| !p.alive) {
-                    if self.open_sector_mode {
-                        let threat = self.threat_level;
-                        events.squad_wiped = Some(threat);
-                        self.threat_level = threat.saturating_sub(1).max(1);
-                        self.wave_number = self.threat_level;
-                        self.zombies.clear();
-                        self.pending_spawn_queue.clear();
-                        self.active_event = None;
-                        self.respawn_timer_secs = 2.0;
-                        self.surge_timer_secs = self.surge_interval_secs.max(30.0);
-                        for p in self.players.values_mut() {
-                            p.hp = p.max_hp;
-                            p.alive = true;
-                            p.position = Vec3::new(0.0, 0.0, 0.0);
-                        }
-                    } else {
-                        let failed_wave = self.wave_number;
-                        events.squad_wiped = Some(failed_wave);
-                        self.wave_number = failed_wave.saturating_sub(1);
-                        self.zombies.clear();
-                        self.pending_spawn_queue.clear();
-                        self.active_event = None;
-                        self.phase = WavePhase::Intermission;
-                        self.phase_timer_secs = self.intermission_secs;
-                        for p in self.players.values_mut() {
-                            p.hp = p.max_hp;
-                            p.alive = true;
-                        }
-                    }
-                } else if !self.open_sector_mode
-                    && self.zombies.is_empty()
-                    && self.pending_spawn_queue.is_empty()
-                {
-                    let event_xp = self
-                        .active_event
-                        .as_ref()
-                        .map(|e| e.xp_multiplier)
-                        .unwrap_or(1.0);
-                    let survivors: Vec<AccountId> = self
-                        .players
-                        .values()
-                        .filter(|p| p.alive)
-                        .map(|p| p.account_id)
-                        .collect();
-                    events.wave_completed = Some((self.wave_number, event_xp, survivors));
-                    self.phase = WavePhase::Intermission;
-                    self.phase_timer_secs = self.intermission_secs;
+                    let threat = self.threat_level;
+                    events.squad_wiped = Some(threat);
+                    self.threat_level = threat.saturating_sub(1).max(1);
+                    self.wave_number = self.threat_level;
+                    self.zombies.clear();
+                    self.pending_spawn_queue.clear();
                     self.active_event = None;
+                    self.respawn_timer_secs = 2.0;
+                    self.surge_timer_secs = self.surge_interval_secs.max(30.0);
+                    for p in self.players.values_mut() {
+                        p.hp = p.max_hp;
+                        p.alive = true;
+                        p.position = Vec3::new(0.0, 0.0, 0.0);
+                    }
                 }
             }
         }

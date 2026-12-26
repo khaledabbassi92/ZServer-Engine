@@ -9,7 +9,6 @@ use std::sync::Arc;
 use zs_core::{CoreError, CoreResult, DifficultyPreset, ItemCategory, ZoneKind};
 use zs_persistence::{PunishmentType, RankScopeFilter};
 use zs_progression::{stash_upgrade_cost, CurrencySource, ItemLocation, PlayerItem, XpSource};
-use zs_zombie::WavePhase;
 
 pub fn register_builtin_commands(engine: &mut CommandEngine) {
     engine.register(Arc::new(HelpCmd::new()));
@@ -2155,16 +2154,7 @@ impl CommandHandler for ExtractCmd {
         _parsed: &ParsedCommand,
         ctx: &CommandContext,
     ) -> CoreResult<CommandOutput> {
-        let (actor_id, sector) = require_player_and_sector(caller, ctx).await?;
-        let snap = ctx.server.world_snapshot().await;
-        if sector.zone_kind != ZoneKind::SafeZone
-            && !snap.open_sector_mode
-            && !matches!(snap.phase, WavePhase::Lobby | WavePhase::Intermission)
-        {
-            return Err(CoreError::Validation(
-                "extract is available in a Safe Zone or during wave intermission".into(),
-            ));
-        }
+        let (actor_id, _sector) = require_player_and_sector(caller, ctx).await?;
         let out = ctx
             .store
             .extract_to_safe_zone(actor_id, ctx.server.server_id())
@@ -3347,7 +3337,7 @@ impl CommandHandler for SectorCmd {
                 let Some(def) = target_id.and_then(|id| sectors.iter().find(|s| s.id == id)) else {
                     return Ok(CommandOutput::ok(vec![
                         format!("Sector: {} ({:?}, Tier {})", ctx.server.server_id(), sector_cfg.zone_kind, sector_cfg.sector_tier),
-                        format!("  Loop Mode: {:?} | Loot: {:.2}x | Drop Chance: {:.0}%", sector_cfg.loop_mode, sector_cfg.loot_multiplier, sector_cfg.loot_drop_chance * 100.0),
+                        format!("  Mode: Open Sector | Loot: {:.2}x | Drop Chance: {:.0}%", sector_cfg.loot_multiplier, sector_cfg.loot_drop_chance * 100.0),
                         format!("  Death Loss: {:.0}% carried, {:.0}% bag (Banked cash: 0% lost)", sector_cfg.death_carried_loss_pct * 100.0, sector_cfg.death_bag_loss_pct * 100.0),
                         format!("  Supply Crate Claim Range: {:.0}m", sector_cfg.supply_crate_claim_distance),
                     ]));

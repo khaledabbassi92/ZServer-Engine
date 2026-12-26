@@ -1651,25 +1651,16 @@ impl GameServerHost {
                         world.step(dt_secs, &content)
                     };
 
-                    let (loop_mode_open, surge_loot_mult) = {
-                        let cfg = self.config.read().await;
-                        (
-                            cfg.sector.loop_mode == zs_core::SectorLoopMode::OpenSector,
-                            cfg.sector.loot_multiplier,
-                        )
-                    };
+                    let surge_loot_mult = self.config.read().await.sector.loot_multiplier;
 
                     if let Some((wave, event, warnings)) = events.wave_started {
                         let _ = self.broadcast_tx.send(ServerMessage::HiveAlert { wave, event, warnings });
                     }
 
                     if let Some(failed_wave) = events.squad_wiped {
-                        let msg = if loop_mode_open {
-                            format!("Sector overrun at Threat Level {failed_wave}. Squad redeploying at entry.")
-                        } else {
-                            let intermission_secs = self.config.read().await.gameplay.intermission_secs;
-                            format!("Squad wiped on Wave #{failed_wave}. Retrying in {intermission_secs}s.")
-                        };
+                        let msg = format!(
+                            "Sector overrun at Threat Level {failed_wave}. Squad redeploying at entry."
+                        );
                         let _ = self.broadcast_tx.send(ServerMessage::Announcement {
                             actor: "SECTOR".into(),
                             message: msg,
@@ -1677,26 +1668,23 @@ impl GameServerHost {
                     }
 
                     if let Some((wave, event_xp, survivors)) = events.wave_completed {
-                        let (server_id, intermission_secs, diff_mult, global_mult) = {
+                        let (server_id, diff_mult, global_mult) = {
                             let cfg = self.config.read().await;
                             (
                                 cfg.server_id.clone(),
-                                cfg.gameplay.intermission_secs,
                                 cfg.gameplay.difficulty.xp_multiplier(),
                                 cfg.gameplay.global_xp_multiplier,
                             )
                         };
                         let bonus_cash = ((60.0 + (wave as f32) * 20.0) * surge_loot_mult).round() as i64;
-                        let clear_msg = if loop_mode_open {
-                            format!("Threat Level {wave} survived! +${bonus_cash} carried hazard pay — bank anytime with /bank or /extract.")
-                        } else {
-                            format!("Wave #{wave} cleared! Next wave in {intermission_secs}s.")
-                        };
+                        let clear_msg = format!(
+                            "Threat Level {wave} survived! +${bonus_cash} carried hazard pay — bank anytime with /bank or /extract."
+                        );
                         let _ = self.broadcast_tx.send(ServerMessage::Announcement {
-                            actor: if loop_mode_open { "SECTOR".into() } else { "SYSTEM".into() },
+                            actor: "SECTOR".into(),
                             message: clear_msg,
                         });
-                        if loop_mode_open && bonus_cash > 0 {
+                        if bonus_cash > 0 {
                             for pid in &survivors {
                                 if let Err(e) = self
                                     .store
@@ -1809,9 +1797,7 @@ impl GameServerHost {
                                     }
                                     Ok(()) => {
                                     self.refresh_player_loadout(dead_id).await;
-                                    if sector_cfg.loop_mode == zs_core::SectorLoopMode::OpenSector {
-                                        self.world.write().await.revive_player(dead_id, Vec3::new(0.0, 0.0, 0.0));
-                                    }
+                                    self.world.write().await.revive_player(dead_id, Vec3::new(0.0, 0.0, 0.0));
                                     let lost_summary = if lost_items.is_empty() {
                                         "0 bag items".to_string()
                                     } else {
@@ -2327,7 +2313,7 @@ fn apply_sector_preset(cfg: &mut zs_core::SectorConfig, preset: &zs_core::Sector
 }
 
 fn sync_world_open_sector(world: &mut ZombieWorld, sector: &zs_core::SectorConfig) {
-    world.open_sector_mode = sector.loop_mode == zs_core::SectorLoopMode::OpenSector;
+    world.open_sector_mode = true;
     world.target_active_zombies = sector.open_sector_target_zombies.max(1);
     world.respawn_interval_secs = sector.open_sector_respawn_interval_secs.max(2) as f32;
     world.surge_interval_secs = sector.open_sector_surge_interval_secs.max(30) as f32;

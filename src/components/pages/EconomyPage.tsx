@@ -196,7 +196,7 @@ export function EconomyPage({ onRefresh }: EconomyPageProps) {
               Open Sectors ({sectors.length})
             </h2>
             <span className="text-[11px] font-mono text-zinc-500">
-              Loop: {sector?.loop_mode === 'waves' ? 'Waves (legacy)' : 'Open Sector (active)'}
+              Open Sector
               {sector?.market_fee_pct !== undefined ? ` · Market Fee: ${Math.round(sector.market_fee_pct * 100)}%` : ''}
             </span>
           </div>

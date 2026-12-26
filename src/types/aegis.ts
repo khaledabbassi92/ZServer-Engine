@@ -124,7 +124,6 @@ export interface SectorConfigSummary {
   max_weapon_mods: number;
   bio_fog_dps: number;
   bio_filter_duration_secs: number;
-  loop_mode?: 'open_sector' | 'waves';
   open_sector_target_zombies?: number;
   supply_crate_claim_distance?: number;
 }

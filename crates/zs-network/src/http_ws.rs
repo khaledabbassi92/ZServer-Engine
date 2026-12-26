@@ -279,7 +279,6 @@ fn sector_json(sector: &zs_core::SectorConfig) -> serde_json::Value {
         "max_weapon_mods": sector.max_weapon_mods,
         "bio_fog_dps": sector.bio_fog_dps,
         "bio_filter_duration_secs": sector.bio_filter_duration_secs,
-        "loop_mode": sector.loop_mode,
         "open_sector_target_zombies": sector.open_sector_target_zombies,
         "supply_crate_claim_distance": sector.supply_crate_claim_distance,
     })

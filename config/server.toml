@@ -65,7 +65,6 @@ supply_crate_spawn_interval_secs = 45
 supply_crate_cash_min = 40
 supply_crate_cash_max = 140
 max_weapon_mods = 3
-loop_mode = "open_sector"
 open_sector_target_zombies = 10
 open_sector_respawn_interval_secs = 6
 open_sector_surge_interval_secs = 120

@@ -80,9 +80,8 @@ pub async fn run_demo(custom_db_path: Option<PathBuf>) -> ExitCode {
         url: db_url.clone(),
         max_connections: 4,
     };
-    // Demo verifies classic Wave 1->2->3 Hive-Mind adaptation and ephemeral key rotation
-    // regardless of the server's open-sector default or persistent token secret env var.
-    cfg.sector.loop_mode = zs_core::SectorLoopMode::Waves;
+    // Demo verifies Threat 1->2->3 Hive-Mind adaptation and ephemeral key rotation
+    // directly on Open-Sector mode regardless of the persistent token secret env var.
     cfg.network.token_secret_env = format!("AEGIS_DEMO_EPHEMERAL_SECRET_{}", Uuid::now_v7().simple());
 
     let content = match ContentPack::load_from_dir(&cfg.content_dir) {
@@ -899,12 +898,19 @@ pub async fn run_demo(custom_db_path: Option<PathBuf>) -> ExitCode {
         ),
     );
 
-    // Trigger stationary camping check explicitly across ticks until intermission completes and Wave 3 auto-starts with ADRENAL_BREACH
-    for _ in 0..40 {
-        let content_guard = host.content.read().await;
+    // Trigger stationary camping check explicitly across ticks until Threat Level 3 surge triggers ADRENAL_BREACH.
+    // camping_index ramps at +0.04/s and ADRENAL_BREACH requires >= 0.65 (16.25s stationary).
+    {
         let mut w = host.world.write().await;
         w.zombies.clear();
         w.pending_spawn_queue.clear();
+        w.respawn_timer_secs = 30.0;
+        w.surge_interval_secs = 30.0;
+        w.surge_timer_secs = 20.0;
+    }
+    for _ in 0..50 {
+        let content_guard = host.content.read().await;
+        let mut w = host.world.write().await;
         w.step(0.5, &content_guard);
         if w.wave_number >= 3 {
             break;
