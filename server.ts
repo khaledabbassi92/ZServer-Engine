@@ -21,10 +21,31 @@ const RUST_QUIC_BIND = process.env.AEGIS_QUIC_BIND || '127.0.0.1:9000';
 const RUST_HTTP_ORIGIN = `http://${RUST_HTTP_BIND}`;
 const RUST_WS_ORIGIN = `ws://${RUST_HTTP_BIND}`;
 const ADMIN_CONFIG_PATH = process.env.AEGIS_ADMIN_CONFIG || 'config/admin.toml';
-const SESSION_SIGNING_SECRET =
-  process.env.AEGIS_TOKEN_SECRET && process.env.AEGIS_TOKEN_SECRET.length >= 16
-    ? process.env.AEGIS_TOKEN_SECRET
-    : crypto.randomBytes(32).toString('hex');
+function loadOrCreateSessionSecret(): string {
+  const envSecret = process.env.AEGIS_TOKEN_SECRET?.trim();
+  if (envSecret && envSecret.length >= 16) {
+    return envSecret;
+  }
+  const secretFile = path.resolve(process.cwd(), 'data', '.session_secret');
+  try {
+    const existing = fs.readFileSync(secretFile, 'utf8').trim();
+    if (existing.length >= 32) {
+      return existing;
+    }
+  } catch {
+    // Secret file does not exist yet; generate and persist one below.
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.mkdirSync(path.dirname(secretFile), { recursive: true });
+    fs.writeFileSync(secretFile, generated, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // Fall back to in-memory secret if disk is read-only.
+  }
+  return generated;
+}
+
+const SESSION_SIGNING_SECRET = loadOrCreateSessionSecret();
 
 const LOG_DIR = path.resolve(process.cwd(), 'data', 'logs');
 const HTTP_LOG_FILE = resolveLogFile('http-access.log');
@@ -242,18 +263,25 @@ function getSessionCookieToken(req: Request): string | null {
 }
 
 function sessionCookieAttrs(req?: Request): string {
-  const proto = (req?.header('x-forwarded-proto') || req?.protocol || '').toLowerCase();
-  const isHttps = proto.includes('https') || Boolean(req?.secure);
+  const forwardedProto = req?.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  const proto = forwardedProto || (req?.protocol || '').toLowerCase();
+  const isHttps = proto === 'https' || Boolean(req?.secure);
   return isHttps
     ? 'Path=/; HttpOnly; Secure; SameSite=None; Partitioned'
     : 'Path=/; HttpOnly; SameSite=Lax';
 }
 
-function setSessionCookie(res: Response, token: string, req?: Request) {
+function setSessionCookie(
+  res: Response,
+  token: string,
+  req?: Request,
+  maxAgeSecs: number = SESSION_COOKIE_MAX_AGE_SECS,
+) {
   const safeVal = encodeURIComponent(token);
+  const clampedMaxAge = Math.max(60, Math.floor(maxAgeSecs));
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${safeVal}; ${sessionCookieAttrs(req)}; Max-Age=${SESSION_COOKIE_MAX_AGE_SECS}`,
+    `${SESSION_COOKIE_NAME}=${safeVal}; ${sessionCookieAttrs(req)}; Max-Age=${clampedMaxAge}`,
   );
 }
 
@@ -267,12 +295,15 @@ function isMutatingMethod(method: string): boolean {
 
 function isValidCsrfForCookie(req: Request): boolean {
   const origin = req.header('origin');
-  const forwardedHost = req.header('x-forwarded-host')?.split(',')[0]?.trim();
-  const host = forwardedHost || req.header('host') || '';
+  const forwardedHost = req.header('x-forwarded-host')?.split(',')[0]?.trim().toLowerCase();
+  const host = (req.header('host') || '').trim().toLowerCase();
   if (origin) {
     try {
-      const originHost = new URL(origin).host;
-      return Boolean(originHost && host && originHost.toLowerCase() === host.toLowerCase());
+      const originHost = new URL(origin).host.toLowerCase();
+      return Boolean(
+        originHost &&
+          ((forwardedHost && originHost === forwardedHost) || (host && originHost === host)),
+      );
     } catch {
       return false;
     }
@@ -376,9 +407,6 @@ async function verifyStaffAuthorization(
       admin?: ConfigAdminProfile;
       error?: string;
     };
-    if (viaCookie && resp.status === 401 && res) {
-      clearSessionCookie(res, req);
-    }
     return {
       ok: resp.ok,
       status: resp.status,
@@ -411,9 +439,6 @@ async function proxyToRust(req: Request, res: Response, targetPath: string) {
       headers,
       body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
     });
-    if (viaCookie && upstream.status === 401) {
-      clearSessionCookie(res, req);
-    }
     const text = await upstream.text();
     const ct = upstream.headers.get('content-type') || 'application/json';
     res.status(upstream.status).setHeader('content-type', ct).send(text);
@@ -524,7 +549,7 @@ async function bootstrap() {
       });
       const loginData = (await loginResp.json().catch(() => ({}))) as {
         token?: string;
-        admin?: ConfigAdminProfile;
+        admin?: ConfigAdminProfile & { expires_at?: string };
         error?: string;
       };
       if (!loginResp.ok || !loginData.token || !loginData.admin) {
@@ -534,7 +559,11 @@ async function bootstrap() {
         return;
       }
 
-      setSessionCookie(res, loginData.token, req);
+      const expiresAtMs = loginData.admin.expires_at ? Date.parse(loginData.admin.expires_at) : NaN;
+      const cookieMaxAgeSecs = Number.isFinite(expiresAtMs)
+        ? Math.max(60, Math.floor((expiresAtMs - Date.now()) / 1000))
+        : SESSION_COOKIE_MAX_AGE_SECS;
+      setSessionCookie(res, loginData.token, req, cookieMaxAgeSecs);
       res.json({
         authenticated: true,
         card: buildAdminOperatorCard(loginData.admin),

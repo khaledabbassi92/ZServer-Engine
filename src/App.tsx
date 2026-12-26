@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Menu, RefreshCw } from 'lucide-react';
 import {
   fetchAdminOverview,
@@ -90,6 +90,7 @@ export default function App() {
   const [catalogRanks, setCatalogRanks] = useState<RankDefinition[]>([]);
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [adminError, setAdminError] = useState<string | null>(null);
+  const sessionEpochRef = useRef(0);
 
   const loadPublicStatus = useCallback(async () => {
     const [plat, w] = await Promise.all([
@@ -101,27 +102,39 @@ export default function App() {
   }, []);
 
   const loadPrivateData = useCallback(async () => {
-    try {
-      const [me, admin] = await Promise.all([
-        fetchCurrentOperator(),
-        fetchAdminOverview(),
-      ]);
-      setOperator(me);
-      setOverview(admin);
-      setAdminError(null);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to fetch admin overview';
-      setAdminError(msg);
-      const status = (err as Error & { status?: number })?.status;
-      if (
-        status === 401 ||
-        msg.toLowerCase().includes('expired') ||
-        msg.toLowerCase().includes('invalid token')
-      ) {
+    const epoch = sessionEpochRef.current;
+    const [meRes, adminRes] = await Promise.allSettled([
+      fetchCurrentOperator(),
+      fetchAdminOverview(),
+    ]);
+
+    if (epoch !== sessionEpochRef.current) return;
+
+    if (meRes.status === 'fulfilled') {
+      setOperator(meRes.value);
+    } else {
+      const status = (meRes.reason as Error & { status?: number })?.status;
+      if (status === 401) {
         setAuthenticated(false);
         setOperator(null);
         setOverview(null);
+        setAdminError(null);
+        return;
       }
+      const msg =
+        meRes.reason instanceof Error ? meRes.reason.message : 'Failed to verify active session';
+      setAdminError(msg);
+    }
+
+    if (adminRes.status === 'fulfilled') {
+      setOverview(adminRes.value);
+      if (meRes.status === 'fulfilled') {
+        setAdminError(null);
+      }
+    } else {
+      const msg =
+        adminRes.reason instanceof Error ? adminRes.reason.message : 'Failed to fetch admin overview';
+      setAdminError(msg);
     }
   }, []);
 
@@ -140,24 +153,42 @@ export default function App() {
   // Restore session from HttpOnly cookie on page load / reload.
   useEffect(() => {
     let cancelled = false;
-    void restoreSession()
-      .then((session) => {
-        if (cancelled) return;
-        if (session.authenticated && session.is_staff) {
-          setAuthenticated(true);
-          setOperator({
-            card: session.card,
-            is_staff: true,
-            staff_priority: session.staff_priority,
-          });
+    const startEpoch = sessionEpochRef.current;
+
+    const attemptRestore = async () => {
+      const maxAttempts = 3;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          const session = await restoreSession();
+          if (cancelled || sessionEpochRef.current !== startEpoch) return;
+          if (session.authenticated && session.is_staff) {
+            setAuthenticated(true);
+            setOperator({
+              card: session.card,
+              is_staff: true,
+              staff_priority: session.staff_priority,
+            });
+          }
+          return;
+        } catch (err) {
+          if (cancelled || sessionEpochRef.current !== startEpoch) return;
+          const status = (err as Error & { status?: number })?.status;
+          // Authoritative auth rejection — go straight to LoginView without retrying.
+          if (status === 401 || status === 403) {
+            return;
+          }
+          // Transient Rust startup/restart error — wait briefly and retry before giving up.
+          if (attempt < maxAttempts) {
+            await new Promise((resolve) => window.setTimeout(resolve, attempt * 1000));
+          }
         }
-      })
-      .catch(() => {
-        // Unauthenticated or server unavailable; fall back to LoginView cleanly.
-      })
-      .finally(() => {
-        if (!cancelled) setAuthChecking(false);
-      });
+      }
+    };
+
+    void attemptRestore().finally(() => {
+      if (!cancelled) setAuthChecking(false);
+    });
+
     return () => {
       cancelled = true;
     };
@@ -209,6 +240,7 @@ export default function App() {
   }, [overview]);
 
   function handleAuthenticated(session: SessionResponse) {
+    sessionEpochRef.current += 1;
     setAuthenticated(true);
     setOperator({
       card: session.card,
@@ -220,6 +252,7 @@ export default function App() {
   }
 
   async function handleSignOut() {
+    sessionEpochRef.current += 1;
     try {
       await logoutSession();
     } catch {
