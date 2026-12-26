@@ -3279,7 +3279,6 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "proptest",
- "rand 0.8.8",
  "serde",
  "uuid",
  "zs-core",
